@@ -2011,7 +2011,8 @@
       "kind": "enum",
       "enumValues": [
         "aws",
-        "azure"
+        "azure",
+        "oci"
       ],
       "baseType": "string",
       "usedBy": [
