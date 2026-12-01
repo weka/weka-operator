@@ -1,0 +1,34 @@
+name: tmp-quay-read-check
+on:
+  push:
+    branches: [tmp/quay-read-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Which Quay credentials can read weka-drivers-build-images
+        env:
+          RO_USER: ${{ secrets.QUAY_USERNAME_RO }}
+          RO_PASS: ${{ secrets.QUAY_TOKEN_RO }}
+          RW_USER: ${{ secrets.QuayUsername }}
+          RW_PASS: ${{ secrets.QuayPassword }}
+        run: |
+          set -euo pipefail
+          readonly ref=docker://quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1
+          check() {
+            local name="$1" user="$2" pass="$3" auth
+            auth="$(mktemp)"
+            printf 'robot behind %s: %s\n' "$name" "${user#weka.io+}"
+            if ! printf '%s' "$pass" | skopeo login --authfile "$auth" --username "$user" --password-stdin quay.io >/dev/null 2>&1; then
+              printf '%s: login failed\n' "$name"; return
+            fi
+            if skopeo inspect --raw --authfile "$auth" "$ref" >/dev/null 2>&1; then
+              printf '%s: can read\n' "$name"
+            else
+              printf '%s: cannot read\n' "$name"
+            fi
+          }
+          check QUAY_USERNAME_RO "$RO_USER" "$RO_PASS"
+          check QuayUsername "$RW_USER" "$RW_PASS"
