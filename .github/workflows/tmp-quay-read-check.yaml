@@ -19,12 +19,12 @@ jobs:
           readonly ref=docker://quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1
           check() {
             local name="$1" user="$2" pass="$3" auth
-            auth="$(mktemp)"
+            auth="$(mktemp -d)/auth.json"
             printf 'robot behind %s: %s\n' "$name" "${user#weka.io+}"
-            if ! printf '%s' "$pass" | skopeo login --authfile "$auth" --username "$user" --password-stdin quay.io >/dev/null 2>&1; then
+            if ! printf '%s' "$pass" | skopeo login --authfile "$auth" --username "$user" --password-stdin quay.io >/dev/null; then
               printf '%s: login failed\n' "$name"; return
             fi
-            if skopeo inspect --raw --authfile "$auth" "$ref" >/dev/null 2>&1; then
+            if skopeo inspect --raw --authfile "$auth" "$ref" >/dev/null; then
               printf '%s: can read\n' "$name"
             else
               printf '%s: cannot read\n' "$name"
