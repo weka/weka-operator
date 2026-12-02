@@ -170,7 +170,6 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			Run:  r.reapExitedPod,
 			Predicates: lifecycle.Predicates{
 				lifecycle.IsNotFunc(r.PodNotSet),
-				r.NodeIsSet,
 				r.shouldReapExitedPod,
 			},
 		},
@@ -851,7 +850,8 @@ func (r *containerReconcilerLoop) checkPodUnhealthy(ctx context.Context) error {
 
 // shouldReapExitedPod is true for a backend or client pod in a terminal phase. Kubelet never restarts
 // such a pod, e.g. a client pod re-admitted after an undrained reboot before the node-agent device plugin
-// registered fails with UnexpectedAdmissionError and stays Failed.
+// registered fails with UnexpectedAdmissionError and stays Failed. No node check on purpose: a pod
+// deleted before scheduling is Failed with no node, and skipping it wedges it in Terminating forever.
 func (r *containerReconcilerLoop) shouldReapExitedPod() bool {
 	if !r.container.IsBackend() && !r.container.IsClientContainer() {
 		return false
