@@ -664,6 +664,8 @@ type JSONRPCProxyPayload struct {
 	Params      map[string]any `json:"params"`
 	// WekaContainerName lets the call reach a container that has not registered with the node-agent.
 	WekaContainerName string `json:"weka_container_name,omitempty"`
+	// TimeoutSeconds replaces the default container call timeout for methods that run longer.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // jsonrpcHandler is a generic JSONRPC proxy that forwards calls to container Unix sockets
@@ -711,6 +713,12 @@ func (a *NodeAgent) jsonrpcHandler(w http.ResponseWriter, r *http.Request) {
 		container = &ContainerInfo{containerId: payload.ContainerId, wekaContainerName: payload.WekaContainerName}
 		// Unregistered containers are never deregistered, so their client must not stay cached.
 		defer a.jsonrpcService.RemoveContainer(payload.ContainerId)
+	}
+
+	if payload.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(payload.TimeoutSeconds)*time.Second)
+		defer cancel()
 	}
 
 	// Make the JSONRPC call via the WekaJSONRPCService
@@ -841,16 +849,15 @@ func (s *WekaJSONRPCService) getOrCreateClient(container *ContainerInfo) (*http.
 		return "weka.jsonrpc.http"
 	}))
 
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   5 * time.Second,
-	}
+	client := &http.Client{Transport: transport}
 
 	s.clients[container.containerId] = client
 	return client, nil
 }
 
-// Call makes a JSONRPC call to the specified container
+const defaultContainerCallTimeout = 5 * time.Second
+
+// Call makes a JSONRPC call to the specified container, bounded by ctx's deadline or defaultContainerCallTimeout.
 func (s *WekaJSONRPCService) Call(ctx context.Context, container *ContainerInfo, method string, params map[string]any, data interface{}) error {
 	// Create a descriptive span for the JSONRPC call
 	ctx, logger := instrumentation.CreateLogSpan(ctx, "weka.jsonrpc_call",
@@ -861,6 +868,12 @@ func (s *WekaJSONRPCService) Call(ctx context.Context, container *ContainerInfo,
 		"weka.container_name", container.wekaContainerName,
 	)
 	defer logger.End()
+
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultContainerCallTimeout)
+		defer cancel()
+	}
 
 	client, err := s.getOrCreateClient(container)
 	if err != nil {

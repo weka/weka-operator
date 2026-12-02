@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 
@@ -20,7 +21,12 @@ func ProxyJSONRPC(ctx context.Context, agentPod *v1.Pod, token string, payload J
 	}
 
 	url := URL(agentPod.Status.PodIP, "/jsonrpc")
-	resp, err := util.SendJsonRequest(ctx, url, jsonData, util.RequestOptions{AuthHeader: "Token " + token})
+	opts := util.RequestOptions{AuthHeader: "Token " + token}
+	if payload.TimeoutSeconds > 0 {
+		// Outlast the agent's wait on the container, so its reply arrives.
+		opts.Timeout = time.Duration(payload.TimeoutSeconds)*time.Second + 5*time.Second
+	}
+	resp, err := util.SendJsonRequest(ctx, url, jsonData, opts)
 	if err != nil {
 		return fmt.Errorf("failed to call node agent /jsonrpc endpoint: %w", err)
 	}
