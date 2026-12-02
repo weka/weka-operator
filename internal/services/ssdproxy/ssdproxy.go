@@ -233,14 +233,20 @@ func (c *Client) AddVirtualDrive(ctx context.Context, agentPod *v1.Pod, token, s
 	ctx, logger := instrumentation.CreateLogSpan(ctx, "AddVirtualDrive", idParam, id, "physical_uuid", physicalUUID)
 	defer logger.End()
 
-	var vid string
-	err := jsonrpc(ctx, agentPod, token, ssdproxyContainerUUID, "ssd_proxy_add_virtual_drive", map[string]any{
+	// sizeGB carries GiB; proxies before 5.1.30 reject the sizeGiB key.
+	params := map[string]any{
 		idParam:        id,
 		"physicalUuid": physicalUUID,
 		"clusterGuid":  clusterGUID,
-		"sizeGiB":      sizeGiB,
-	}, &vid)
-	if err != nil {
+		"sizeGB":       sizeGiB,
+	}
+	var vid string
+	result := any(&vid)
+	// Proxies without labels reply true and report failures as JSON-RPC errors.
+	if idParam == "virtualUuid" {
+		vid, result = id, nil
+	}
+	if err := jsonrpc(ctx, agentPod, token, ssdproxyContainerUUID, "ssd_proxy_add_virtual_drive", params, result); err != nil {
 		return "", err
 	}
 	if vid == "" {
