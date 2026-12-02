@@ -71,7 +71,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | kubeProxyImage | string | `"quay.io/brancz/kube-rbac-proxy:v0.21.0"` | kube-rbac-proxy sidecar image, used in front of the operator metrics endpoint. |
 | maintenanceImage | string | `"quay.io/weka.io/busybox:1.37.0"` | Image used for maintenance pods; can be overridden with any other basic linux image. If required, a pull secret for it can be set with `maintenanceImagePullSecret` (commented out by default). |
 | signDrivesImage | string | `"quay.io/weka.io/weka-sign-tool:cfbc60804cb627bcd3b7fde8e9c5e82f6f24c0be-multiarch"` | Image of the drive signing tool. |
-| taskmon | object | `{"defaultImage":"quay.io/weka.io/taskmon:92b35aa657e9aba4782b4530b81107fff4c19847_x86_64"}` | Taskmon settings; `defaultImage` is the default taskmon image. |
+| taskmon | object | `{"defaultImage":"quay.io/weka.io/taskmon:6445ca714be5fde7750afed70810d765ceaae4d6_x86_64"}` | Taskmon settings; `defaultImage` is the default taskmon image. |
 
 ### Capacity planner tool
 
