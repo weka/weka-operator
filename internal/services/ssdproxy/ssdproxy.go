@@ -226,6 +226,10 @@ func (c *Client) ListVirtualDrives(ctx context.Context, agentPod *v1.Pod, token,
 	return all, nil
 }
 
+// The proxy often takes longer than the node-agent's default container call timeout to add a drive,
+// and keeps adding it after the agent gives up.
+const addVirtualDriveTimeoutSeconds = 15
+
 // AddVirtualDrive adds a virtual drive via ssd_proxy_add_virtual_drive and returns the VID. idParam is
 // "virtualUuid" (legacy proxy) or "label" (proxy with ssd_proxy_vid_label_add, which derives the VID
 // from the label; re-adding a label whose VID is still active returns that same VID).
@@ -246,7 +250,12 @@ func (c *Client) AddVirtualDrive(ctx context.Context, agentPod *v1.Pod, token, s
 	if idParam == "virtualUuid" {
 		vid, result = id, nil
 	}
-	if err := jsonrpc(ctx, agentPod, token, ssdproxyContainerUUID, "ssd_proxy_add_virtual_drive", params, result); err != nil {
+	if err := node_agent.ProxyJSONRPC(ctx, agentPod, token, node_agent.JSONRPCProxyPayload{
+		ContainerId:    ssdproxyContainerUUID,
+		Method:         "ssd_proxy_add_virtual_drive",
+		Params:         params,
+		TimeoutSeconds: addVirtualDriveTimeoutSeconds,
+	}, result); err != nil {
 		return "", err
 	}
 	if vid == "" {
