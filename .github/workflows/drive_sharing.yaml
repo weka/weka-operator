@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      slack_ts: ${{ steps.slack_thread.outputs.thread-ts }}
     steps:
       - name: Decide whether the drive-sharing code changed or the label is set
         id: decide
@@ -78,6 +79,39 @@ jobs:
           fi
           echo "run=$run"
           echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the Slack action and script
+        if: steps.decide.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+
+      - name: Resolve the PR author to a Slack mention
+        id: owner
+        if: steps.decide.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          LOGIN: ${{ github.event.pull_request.user.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: .github/scripts/slack_mention.sh
+
+      - name: Open or reuse the PR's drive-sharing Slack thread
+        id: slack_thread
+        if: steps.decide.outputs.run == 'true'
+        uses: ./.github/actions/slack-ci-thread
+        with:
+          mode: ensure
+          bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          channel: ${{ vars.SLACK_CHANNEL_ID }}
+          # Not ci-gate's marker: drive-sharing keeps a thread of its own.
+          marker: "[drive-sharing ${{ github.repository }}#${{ github.event.pull_request.number }}]"
+          text: |-
+            :rocket: *drive-sharing started*
+            *PR:* <${{ github.event.pull_request.html_url }}|#${{ github.event.pull_request.number }} ${{ github.event.pull_request.title }}>
+            *Target:* `${{ github.base_ref }}`
+            *Owner:* ${{ steps.owner.outputs.mention }}
 
   drive_sharing_test:
     needs: [check]
@@ -243,7 +277,19 @@ jobs:
           export BODY
           operator/.github/scripts/run_testing_flow.sh create
 
+      - name: Notify drive-sharing started
+        uses: ./operator/.github/actions/slack-ci-thread
+        with:
+          mode: reply
+          bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          channel: ${{ vars.SLACK_CHANNEL_ID }}
+          thread-ts: ${{ needs.check.outputs.slack_ts }}
+          text: |-
+            :hourglass_flowing_sand: *drive-sharing started*
+            *<${{ vars.WEKA_TESTING_SERVICE_URL }}/execution/${{ steps.create_execution.outputs.execution_id }}|Execution Link>* | *<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|GitHub Actions Run>*
+
       - name: Wait for drive-sharing-regression execution
+        id: run_test
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
         run: operator/.github/scripts/run_testing_flow.sh wait
@@ -263,6 +309,24 @@ jobs:
           PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
           PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
         run: operator/.github/scripts/vm_cluster.sh release "$CLUSTER_NAME"
+
+      # Before unregistering, for the same cancel window; a cancelled verdict does not wait for
+      # the investigation.
+      - name: Report drive-sharing result to the Slack thread
+        if: always()
+        # Never a CI verdict, and has to survive a job that died before the checkout.
+        continue-on-error: true
+        uses: ./operator/.github/actions/slack-ci-thread
+        with:
+          mode: report
+          bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          channel: ${{ vars.SLACK_CHANNEL_ID }}
+          thread-ts: ${{ needs.check.outputs.slack_ts }}
+          test-name: drive-sharing
+          outcome: ${{ steps.run_test.outcome }}
+          job-status: ${{ job.status }}
+          execution-id: ${{ steps.create_execution.outputs.execution_id }}
+          service-url: ${{ vars.WEKA_TESTING_SERVICE_URL }}
 
       - name: Unregister the cluster from the testing service
         if: always() && steps.register.outcome != 'skipped'

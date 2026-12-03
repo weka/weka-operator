@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Used by the ci_gate.yaml upgrade-extended job and drive_sharing.yaml. Looks at earlier attempts of job $JOB on commit
 # $HEAD_SHA (all runs of workflow file ${WORKFLOW:-ci_gate.yaml} and re-run attempts) and writes step outputs:
-#   execution_id          - failed/interrupted execution to continue (empty: start from scratch;
-#                           always empty with FRESH=true)
+#   execution_id          - failed/interrupted execution to continue (empty: start from scratch)
 #   operator_image,
 #   operator_helm_image   - operator already published for this commit
 # Fails on any other status of the previous execution (running/pending: it still holds the lab).
+# FRESH=true only looks up the operator: earlier executions are ignored, whatever their status.
 # If another execution used the lab ($LAB_KUBE_CONTEXTS) since, starts from scratch instead of
 # continuing.
 set -euo pipefail
@@ -43,6 +43,7 @@ if [[ -n "$op" ]]; then
   echo "operator_image=$img" >> "$GITHUB_OUTPUT"
   echo "operator_helm_image=$helm" >> "$GITHUB_OUTPUT"
 fi
+if [[ "${FRESH:-}" == "true" ]]; then echo "fresh start requested: earlier executions ignored"; exit 0; fi
 
 ex=$(newest "Execution: ")
 if [[ -z "$ex" ]]; then echo "no earlier $JOB execution on this commit: from scratch"; exit 0; fi
@@ -57,10 +58,6 @@ read -r STATUS UPDATED <<< "$x"
 case "$STATUS" in
   succeeded) echo "execution $EXECUTION_ID succeeded: from scratch" ;;
   failed|interrupted)
-    if [[ "$FRESH" == "true" ]]; then
-      echo "fresh start requested: not continuing $STATUS execution $EXECUTION_ID"
-      exit 0
-    fi
     # Another run on the lab since X stopped (new or continued, hence updated_at) replaced what X
     # built. Timestamps compared to the second (the service writes varying fractional digits), so
     # >=: a same-second update counts as used.
