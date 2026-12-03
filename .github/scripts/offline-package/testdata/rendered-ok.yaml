@@ -1,0 +1,21 @@
+containers:
+  - image: registry.invalid/weka.io/weka-operator:v1.17.3
+    env:
+      - name: UPGRADE_IMAGE_PRE_PULL_ENABLED
+        value: "true"
+      - name: UPGRADE_IMAGE_PRE_PULL_TIMEOUT
+        value: 20m
+      - name: SSD_PROXY_IMAGE_OVERRIDE
+        value: ""
+      - name: MAINTENANCE_IMAGE
+        value: registry.invalid/weka.io/busybox:1.37.0
+      - name: WEKA_OCP_TOOLKIT_IMAGE_BASE_URL
+        value: quay.io/openshift-release-dev/ocp-v4.0-art-dev
+      - name: METRICS_ADDR
+        value: 127.0.0.1:8080
+  - image: registry.invalid/brancz/kube-rbac-proxy:v0.21.0
+    args:
+      - --upstream=http://127.0.0.1:8080/
+      - --registry-url=https://quay.io/v2/foo:bar
+affinity:
+  topologyKey: kubernetes.io/hostname

@@ -2,11 +2,6 @@
 name: Package Operator (HELM)
 run-name: ${{ github.actor }} is building the Helm package
 
-# make sure only one workflow is running at a time
-concurrency:
-  group: package-operator
-  cancel-in-progress: false
-
 on:
   push:
     branches:
@@ -28,6 +23,12 @@ permissions:
 jobs:
   Helm-Release:
     runs-on: ubuntu-latest
+    # make sure only one Helm-Release is running at a time
+    concurrency:
+      group: package-operator
+      cancel-in-progress: false
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       GOPRIVATE: github.com/weka
     steps:
@@ -86,7 +87,12 @@ jobs:
       - name: Read VERSION file
         id: version
         if: github.event_name != 'workflow_dispatch'
-        run: echo "VERSION=$(cat .VERSION)" >> $GITHUB_ENV
+        run: |
+          # .VERSION exists only when semantic-release found something to release.
+          version="$(cat .VERSION 2>/dev/null || true)"
+
+          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       # Registry auth is established here, immediately before the push, so the quay
       # credentials are not left in ~/.docker/config.json and the helm registry config
       # while the npm dependency tree is installed and executed above.
@@ -152,3 +158,19 @@ jobs:
           name: operator-version
           path: operator-version.txt
           retention-days: 1
+
+  Offline-Package:
+    needs: Helm-Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1' && needs.Helm-Release.outputs.version != ''
+    uses: ./.github/workflows/offline-package.yaml
+    with:
+      version: ${{ needs.Helm-Release.outputs.version }}
+    secrets: inherit
+
+  Release-Notes:
+    needs: Helm-Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1' && needs.Helm-Release.outputs.version != ''
+    uses: ./.github/workflows/release-notes.yaml
+    with:
+      version: ${{ needs.Helm-Release.outputs.version }}
+    secrets: inherit

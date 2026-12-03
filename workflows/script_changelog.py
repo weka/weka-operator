@@ -29,6 +29,16 @@ logger = logging.getLogger(__name__)
 
 from util_gemini import final_release_notes_model, run_sync
 
+class ReleaseNotesGenerationError(Exception):
+    """Release notes generation failed; the run must not publish or cache partial output."""
+
+
+def ensure_generated(commit: str, rn: str) -> str:
+    if rn.startswith("Error:"):
+        raise ReleaseNotesGenerationError(f"Release notes generation failed for {commit[:7]}: {rn}")
+    return rn
+
+
 # --- Commit Info Class ---
 class CommitInfo:
     def __init__(self, sha, subject, ctype, pr_url=None, pr_body=None, release_notes=None, ignored=False,
@@ -320,6 +330,7 @@ def process_api_commit(commit: str, dry_run: bool = False) -> CommitInfo | None:
         original_body=message,
         diff_or_show_content=diff_content
     )
+    ensure_generated(commit, rn)
 
     commit_info.release_notes = rn
     if rn == "Ignored":
@@ -399,7 +410,7 @@ def process_commit(commit, recent_prs, github_client: GitHubClient, repo_name: s
         # commit_info.pr_html_url = matched_pr.html_url
         rn_tag = extract_release_notes_tag(pr_body)
 
-        if rn_tag is not None:
+        if rn_tag is not None and not rn_tag.startswith("Error:"):
             if rn_tag.lower() == "ignored":
                 commit_info.release_notes = "Ignored"
                 commit_info.ignored = True
@@ -440,6 +451,7 @@ def process_commit(commit, recent_prs, github_client: GitHubClient, repo_name: s
 
         # Use imported generate_release_notes, passing PR body as original_body and prepared diff
         rn = generate_release_notes(commit_info.subject, commit_info.ctype, commit_info.pr_body, diff_for_generation)
+        ensure_generated(commit, rn)
         commit_info.release_notes = rn
         if rn == "Ignored":  # Check for exact "Ignored" string
             commit_info.ignored = True
@@ -504,6 +516,7 @@ def process_commit(commit, recent_prs, github_client: GitHubClient, repo_name: s
     # Generate release notes without PR interaction, using prepared diff
     # Use imported generate_release_notes, passing the full commit message as original_body
     rn = generate_release_notes(commit_info.subject, commit_info.ctype, message, diff_for_generation)
+    ensure_generated(commit, rn)
     commit_info.release_notes = rn
     if rn == "Ignored":  # Check for exact "Ignored" string
         commit_info.ignored = True
@@ -793,17 +806,11 @@ def main():
     for commit in commits:
         processed_commit_count += 1
         logger.info(f"Processing commit {processed_commit_count}/{num_commits}: {commit[:7]}...")
-        try:
-            ci = process_commit(commit, recent_prs, github_client, repo_name, dry_run=args.dry_run)
-            # process_commit now handles the case where no matching PR is found
-            if ci:
-                commit_infos.append(ci)
-        except GitHubError as e:
-            logger.error(f"GitHub error processing commit {commit[:7]}: {e}. Skipping commit.")
-            # Optionally add placeholder or mark as failed
-        except Exception as e:
-            logger.error(f"Unexpected error processing commit {commit[:7]}: {e}. Skipping commit.")
-        # Removed early exit if PR not found, process_commit handles it
+        # Any error fails the run: skipping the commit would publish notes that silently miss it.
+        ci = process_commit(commit, recent_prs, github_client, repo_name, dry_run=args.dry_run)
+        # process_commit handles the case where no matching PR is found
+        if ci:
+            commit_infos.append(ci)
 
     # --- API (weka-k8s-api submodule) changes, resolved end-to-end ---
     # Read the submodule pointer as of the range start (gfrom, exclusive lower

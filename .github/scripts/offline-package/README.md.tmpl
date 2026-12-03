@@ -1,0 +1,83 @@
+# WEKA Operator @VERSION@ offline package
+
+This package installs the WEKA Operator @VERSION@ on a Kubernetes cluster that cannot reach the internet.
+You push the container images to a registry inside your network, then install the Helm chart from this folder.
+
+## Contents
+
+- `images/` - container images in OCI layout (linux/amd64 and linux/arm64)
+- `images.txt` - one line per image: `<original reference> <path in your registry>`
+- `values-offline.yaml` - Helm values with the image registry set to `__REGISTRY__`
+- `weka-operator-v@VERSION@.tgz` - the Helm chart
+- `SHA256SUMS` - checksums of the files above
+- `weka_image/` - only in the combined download from get.weka.io: the `weka-in-container` image (step 6). `SHA256SUMS` does not cover it.
+
+Not included:
+
+- The `weka-in-container` image, if you downloaded the operator package alone. Get it from the WEKA release page, or use the combined download.
+- The OpenShift driver toolkit image. Mirror it from the OpenShift release you run, using your normal OpenShift mirroring process.
+
+## 1. Verify the package
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Every line must report `OK`.
+
+## 2. Prerequisites
+
+- `skopeo`, `helm` and `kubectl` on the machine you run these steps from.
+- Write access to your registry.
+- Driver builds compile the WEKA driver on the nodes, so each node needs the kernel headers for its running kernel installed.
+
+## 3. Push the images to your registry
+
+```bash
+export REGISTRY=registry.example.com:5000
+skopeo login "${REGISTRY}"
+
+while read -r src dst; do
+  if ! skopeo copy --all "oci:images:${src}" "docker://${REGISTRY}/${dst}"; then
+    echo "push failed: ${dst}" >&2
+    break
+  fi
+done < images.txt
+```
+
+## 4. Create the Helm values
+
+```bash
+sed "s|__REGISTRY__|${REGISTRY}|g" values-offline.yaml > values-site.yaml
+```
+
+If your registry requires credentials, create the `weka-operator-system` namespace first, then create the image pull secret in every namespace where WEKA pods run. Set its name in:
+
+- `imagePullSecret` in `values-site.yaml`: the operator, node agent and capacity planner.
+- `maintenanceImagePullSecret` in `values-site.yaml`: maintenance pods (image pre-pull, cleanup).
+- `spec.imagePullSecret` on each WekaCluster, WekaClient, WekaPolicy and WekaManualOperation: the WEKA containers and the operations they run.
+
+## 5. Install the operator
+
+```bash
+helm show crds ./weka-operator-v@VERSION@.tgz | kubectl apply --server-side -f -
+
+helm upgrade --install weka-operator ./weka-operator-v@VERSION@.tgz \
+  --namespace weka-operator-system --create-namespace \
+  -f values-site.yaml
+```
+
+## 6. Push the WEKA image
+
+If this folder has `weka_image/` (the combined download), first verify the downloaded file against the checksum shown on get.weka.io, since `SHA256SUMS` does not cover `weka_image/`. Then push the image:
+
+```bash
+for f in weka_image/weka-in-container-*.tar; do
+  v="${f#weka_image/weka-in-container-}"; v="${v%.tar}"
+  skopeo copy "docker-archive:${f}" "docker://${REGISTRY}/weka.io/weka-in-container:${v}"
+done
+```
+
+Without `weka_image/`, push the `weka-in-container` image you got from the WEKA release page to the same path.
+
+Set `spec.image` of your WekaCluster and WekaClient to `${REGISTRY}/weka.io/weka-in-container:<weka_version>`.

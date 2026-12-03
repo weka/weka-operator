@@ -37,6 +37,11 @@ internal/node_agent/         # Per-node agent server
 pkg/weka-k8s-api/           # CRD type definitions
 pkg/util/channelerr/        # Channel (API server / exec transport) error type and Is()
 charts/weka-operator/        # Helm chart and Python runtime
+.github/scripts/offline-package/  # Offline (air-gapped) package build
+.github/scripts/get-weka-io/      # get.weka.io operator releases: create, upload, notes
+.github/workflows/offline-package.yaml  # Build and upload the offline package; see doc/dev/offline-package.md
+.github/workflows/release-notes.yaml    # Generate release notes and write them to get.weka.io
+.github/workflows/offline-package-check.yaml  # PR check: script tests + chart images servable offline
 website/                     # Reference site (mkdocs, preview-docs.sh); see doc/dev/reference-site.md
 ```
 
