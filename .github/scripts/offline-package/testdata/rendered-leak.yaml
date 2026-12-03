@@ -1,0 +1,17 @@
+containers:
+  - image: registry.invalid/weka.io/weka-operator:v1.17.3
+    env:
+      - name: WEKA_OCP_TOOLKIT_IMAGE_BASE_URL
+        value: quay.io/openshift-release-dev/ocp-v4.0-art-dev
+      - name: FOO
+        value: quay.io/x/y:1
+      - name: HELPER_IMAGE
+        value: mcr.microsoft.com/x:1
+  - image: busybox:1.36
+  - image: registry.redhat.io/ubi9/ubi-minimal:9.4
+  - image: docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+data:
+  script: 'IMG="${IMG:-quay.io/weka.io/other:1}"; images=[ghcr.io/a/b:1]'
+---
+containers:
+  - image: busybox:1.36
