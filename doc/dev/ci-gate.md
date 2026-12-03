@@ -141,7 +141,8 @@ wait for each other, and runs of different PRs run in parallel.
   tests. Without such an upper layer, when it is still a draft, or when it is not restacked on the lower
   layer's new commit yet (the lower layer was pushed alone), the lower one runs as usual.
 - Label `run_drive_sharing` runs it for any PR, including a skipped lower layer; while the label stays,
-  every push runs it. Every run starts a fresh execution.
+  every push runs it. Every run, re-runs included, starts a fresh execution: earlier executions of the
+  commit are ignored whatever their status, only the operator image is reused.
 - The operator is built from the PR's head commit (not GitHub's merge commit), and an image already
   published for that commit is reused.
 - After building the operator, `.github/scripts/vm_cluster.sh acquire` files a Port Machine Request for
@@ -152,10 +153,15 @@ wait for each other, and runs of different PRs run in parallel.
   links the cluster's kubeconfig in Vault, the job registers it with the testing service as a kube
   context of the same name and waits (up to 15 min) for all VMs to be Ready nodes.
 - The execution runs on that context with weka image `DRIVE_SHARING_WEKA_IMAGE`. Afterwards, whatever
-  the outcome, the job stops a still-running execution, releases the claim and unregisters the context;
+  the outcome, the job stops a still-running execution (when the reply to its create request was lost,
+  whatever runs on the run's kube context), releases the claim and unregisters the context;
   the TTL frees the VMs if that fails. A Machine Request fulfilled after the job already released
   (acquire timed out or was cancelled) keeps its VMs until that 3 h TTL. The job's limit is 5 h.
 - A new push cancels the PR's previous run, which stops its remote execution and releases its VMs.
+- Slack: like ci-gate (see [Slack](#slack), same settings), but in a thread of its own per PR, marked
+  `[drive-sharing <repo>#<pr>]`: a started reply, then the result, with the investigation on failure.
+- The claim owner is taken from the head commit's author email, a git field anyone with push access can
+  set: the claim can be filed under someone else. It only misattributes the claim; it grants nothing.
 - Settings: secrets `PORT_CLIENT_ID`, `PORT_CLIENT_SECRET` (a Port service user); variables
   `PORT_API_URL` (Port API base, ending in `/v1`), `DRIVE_SHARING_WEKA_IMAGE`, optional
   `DRIVE_SHARING_VM_COUNT`, and `WEKA_TESTING_SERVICE_URL`.

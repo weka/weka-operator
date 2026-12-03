@@ -3,8 +3,9 @@
 #   create  - POST $BODY as a new execution. Writes step output execution_id.
 #   wait    - poll $EXECUTION_ID every 60 s until it succeeds; fails on any other final status,
 #             after 5 consecutive unreadable polls, or after 120 minutes.
-#   stop    - best-effort stop of $EXECUTION_ID; never fails.
-# Env: WEKA_TESTING_SERVICE_URL, BODY, EXECUTION_ID.
+#   stop    - best-effort stop of $EXECUTION_ID, or, when it is empty (create's reply was lost or the
+#             job was cancelled first), of every running/pending execution on $CLUSTER_NAME; never fails.
+# Env: WEKA_TESTING_SERVICE_URL, BODY, EXECUTION_ID, CLUSTER_NAME.
 set -euo pipefail
 
 create() {
@@ -68,12 +69,21 @@ wait_for() {
 }
 
 stop() {
-  if [[ -z "${EXECUTION_ID:-}" ]]; then echo "no execution to stop"; return 0; fi
-  # Bounded: on cancel, GitHub's short cleanup window must still fit the VM release after this.
-  curl --fail --max-time 20 --retry 2 --retry-delay 5 -sS -X POST \
-    "$WEKA_TESTING_SERVICE_URL/api/executions/$EXECUTION_ID/stop" \
-    -H "Content-Type: application/json" \
-    && echo "stopped execution $EXECUTION_ID" || echo "::warning::could not stop execution $EXECUTION_ID"
+  local ids="${EXECUTION_ID:-}" id
+  if [[ -z "$ids" && -n "${CLUSTER_NAME:-}" ]]; then
+    # The kube context is unique to this run, so whatever runs on it is ours.
+    ids=$(curl --fail --max-time 20 -sS "$WEKA_TESTING_SERVICE_URL/api/executions?kubeContext=$CLUSTER_NAME" \
+      | jq -r '(.executions // [])[]|select(.status == "running" or .status == "pending")|.id') \
+      || { echo "::warning::could not list executions on $CLUSTER_NAME"; return 0; }
+  fi
+  if [[ -z "$ids" ]]; then echo "no execution to stop"; return 0; fi
+  for id in $ids; do
+    # Bounded: on cancel, GitHub's short cleanup window must still fit the VM release after this.
+    curl --fail --max-time 20 --retry 2 --retry-delay 5 -sS -X POST \
+      "$WEKA_TESTING_SERVICE_URL/api/executions/$id/stop" \
+      -H "Content-Type: application/json" \
+      && echo "stopped execution $id" || echo "::warning::could not stop execution $id"
+  done
 }
 
 case "${1:-}" in
