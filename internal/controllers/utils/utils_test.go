@@ -1,9 +1,16 @@
 package utils
 
 import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/weka/weka-operator/internal/pkg/domain"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
+	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestHasExplicitNetDevices(t *testing.T) {
@@ -100,6 +107,70 @@ func TestGetNumericVersion(t *testing.T) {
 			got := GetSoftwareVersion(tt.image)
 			if got != tt.want {
 				t.Errorf("GetSoftwareVersion(%q) = %q, want %q", tt.image, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetNetDevicesCloudNICs(t *testing.T) {
+	dualStack := domain.NIC{
+		MacAddress:          "02:aa:bb:cc:dd:01",
+		PrimaryIP:           "10.0.1.25",
+		SubnetCIDRBlock:     "10.0.1.0/24",
+		PrimaryIPv6:         "2a05:d018:980:e00::25",
+		SubnetIPv6CIDRBlock: "2a05:d018:980:e00::/64",
+		IPv6Gateway:         "fe80::200:17ff:fe39:2249",
+	}
+	noGateway := dualStack
+	noGateway.IPv6Gateway = ""
+	badSubnet := dualStack
+	badSubnet.SubnetIPv6CIDRBlock = "2a05:d018:980:e00::"
+	v4Only := domain.NIC{MacAddress: "02:aa:bb:cc:dd:02", PrimaryIP: "10.0.1.26", SubnetCIDRBlock: "10.0.1.0/24"}
+
+	cases := []struct {
+		name    string
+		nic     domain.NIC
+		ipv6    bool
+		want    string
+		wantErr string
+	}{
+		{"ipv4", dualStack, false, "vf_02:aa:bb:cc:dd:01/10.0.1.25/24/10.0.1.1", ""},
+		{"ipv6", dualStack, true, "vf_02:aa:bb:cc:dd:01/2a05:d018:980:e00::25/64/fe80::200:17ff:fe39:2249", ""},
+		{"ipv6 requested, nic without ipv6", v4Only, true, "", "NIC 02:aa:bb:cc:dd:02"},
+		{"ipv6 requested, nic without ipv6 gateway", noGateway, true, "", "NIC 02:aa:bb:cc:dd:01"},
+		{"ipv6 subnet without prefix", badSubnet, true, "", "invalid subnet"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			container := &weka.WekaContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "ns"},
+				Spec: weka.WekaContainerSpec{
+					Mode:    weka.WekaContainerModeCompute,
+					Ipv6:    c.ipv6,
+					Network: weka.Network{AllocateVfPerIoNode: new(true)},
+				},
+			}
+			nics, _ := json.Marshal([]domain.NIC{c.nic})
+			allocs, _ := json.Marshal(domain.Allocations{
+				domain.GetAllocationIdentifier("ns", "c"): {NICs: []string{c.nic.MacAddress}},
+			})
+			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", Annotations: map[string]string{
+				domain.WEKANICs:        string(nics),
+				domain.WEKAAllocations: string(allocs),
+			}}}
+
+			got, err := GetNetDevices(context.Background(), node, container)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, []string{c.want}) {
+				t.Errorf("got %v, want [%s]", got, c.want)
 			}
 		})
 	}

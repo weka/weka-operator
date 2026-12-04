@@ -4,6 +4,10 @@ type NIC struct {
 	MacAddress      string `json:"mac_address,omitempty"`
 	PrimaryIP       string `json:"primary_ip,omitempty"`
 	SubnetCIDRBlock string `json:"subnet_cidr_block,omitempty"`
+
+	PrimaryIPv6         string `json:"primary_ipv6,omitempty"`
+	SubnetIPv6CIDRBlock string `json:"subnet_ipv6_cidr_block,omitempty"`
+	IPv6Gateway         string `json:"ipv6_gateway,omitempty"`
 }
 
 type DriveInfo struct {
