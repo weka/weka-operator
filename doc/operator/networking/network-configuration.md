@@ -29,7 +29,7 @@ spec:
 ```
 
 ### IPv4 / IPv6 Selection
-The address family is inferred from the configuration; `spec.ipv6` is only a tiebreaker.
+The address family is inferred from the configuration; `spec.ipv6` only breaks ties and picks the family of automatic cloud NICs.
 
 | Configuration | Address family used |
 | --- | --- |
@@ -37,9 +37,10 @@ The address family is inferred from the configuration; `spec.ipv6` is only a tie
 | `deviceSubnets` (or a selector `subnet`) is an IPv4 CIDR | IPv4, even if `spec.ipv6: true` |
 | `ethDevice`/`ethDevices` whose interface holds only one family | that family |
 | `ethDevice`/`ethDevices` whose interface is dual-stack | IPv4, or IPv6 when `spec.ipv6: true` |
+| No devices on AWS/OCI (automatic NICs, one per IO node) | IPv4, or IPv6 when `spec.ipv6: true` (see [IPv6](ipv6.md#automatic-cloud-nics)) |
 
 A subnet always pins the family, so `spec.ipv6` is only needed for a dual-stack interface selected by
-name. IPv6 addresses must be ULA or GUA — Weka does not use link-local addresses, so an interface that
+name or for automatic cloud NICs. IPv6 addresses must be ULA or GUA — Weka does not use link-local addresses, so an interface that
 holds only an `fe80::` address is treated as having no IPv6 address.
 
 This selects the WEKA data-path family only. For IPv6 Kubernetes clusters and the combinations

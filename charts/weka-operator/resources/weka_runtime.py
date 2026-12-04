@@ -4606,13 +4606,21 @@ async def write_management_ips():
 
     ipAddresses = []
 
-    if os.environ.get("MANAGEMENT_IP") and should_allocate_vf_per_ionode():
-        ipAddresses.append(os.environ.get("MANAGEMENT_IP"))
+    pod_ip = os.environ.get("MANAGEMENT_IP")
+    # status.podIP carries one family only; on a dual-stack node WEKA rejects a join whose
+    # management family differs from its data devices
+    if pod_ip and should_allocate_vf_per_ionode() and ipaddress.ip_address(pod_ip).version == (6 if IS_IPV6 else 4):
+        ipAddresses.append(pod_ip)
     elif MANAGEMENT_IPS_SELECTORS:
         devices_info = await get_devices_by_selectors(MANAGEMENT_IPS_SELECTORS)
         for d in devices_info:
             ip = await get_single_device_ip(d['device'], d.get('subnet'))
             ipAddresses.append(ip)
+    elif should_allocate_vf_per_ionode():
+        ip = await get_single_device_ip()
+        if IS_IPV6 and ipaddress.ip_address(ip).version != 6:
+            raise Exception("spec.ipv6 is set but the node has no IPv6 default route to take a management IP from")
+        ipAddresses.append(ip)
     elif not NETWORK_DEVICE and NETWORK_SELECTORS:
         all_devices = await get_devices_by_selectors(NETWORK_SELECTORS)
         devices = [d for d in all_devices if not d.get('rdma_only')]

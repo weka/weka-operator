@@ -124,17 +124,21 @@ func GetNetDevices(ctx context.Context, node *v1.Node, container *weka.WekaConta
 						return
 					}
 
-					cidr := strings.Split(nic.SubnetCIDRBlock, "/")
-					mask := cidr[1]
-					gw, err2 := getAWSGatewayIP(nic.SubnetCIDRBlock)
-					if err2 != nil {
-						err = err2
-						return
+					var ip, subnet, gw string
+					if container.Spec.Ipv6 {
+						ip, subnet, gw = nic.PrimaryIPv6, nic.SubnetIPv6CIDRBlock, nic.IPv6Gateway
+						if ip == "" || subnet == "" || gw == "" {
+							err = fmt.Errorf("ipv6 requested but NIC %s on node %s has no IPv6 address, subnet or gateway: the WEKA image's cloud-helper predates IPv6 NIC support, or the subnet has no IPv6 CIDR", nic.MacAddress, node.Name)
+							return
+						}
+					} else {
+						ip, subnet = nic.PrimaryIP, nic.SubnetCIDRBlock
+						gw, err = getAWSGatewayIP(subnet)
+						if err != nil {
+							return
+						}
 					}
-					netDevices = append(
-						netDevices,
-						fmt.Sprintf("vf_%s/%s/%s/%s", nic.MacAddress, nic.PrimaryIP, mask, gw),
-					)
+					netDevices = append(netDevices, fmt.Sprintf("vf_%s/%s/%s/%s", nic.MacAddress, ip, strings.Split(subnet, "/")[1], gw))
 				}
 			}
 		}
