@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -138,7 +139,12 @@ func GetNetDevices(ctx context.Context, node *v1.Node, container *weka.WekaConta
 							return
 						}
 					}
-					netDevices = append(netDevices, fmt.Sprintf("vf_%s/%s/%s/%s", nic.MacAddress, ip, strings.Split(subnet, "/")[1], gw))
+					prefix, perr := netip.ParsePrefix(subnet)
+					if perr != nil {
+						err = fmt.Errorf("NIC %s on node %s has an invalid subnet %q: %w", nic.MacAddress, node.Name, subnet, perr)
+						return
+					}
+					netDevices = append(netDevices, fmt.Sprintf("vf_%s/%s/%d/%s", nic.MacAddress, ip, prefix.Bits(), gw))
 				}
 			}
 		}

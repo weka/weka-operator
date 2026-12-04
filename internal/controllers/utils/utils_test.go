@@ -123,6 +123,8 @@ func TestGetNetDevicesCloudNICs(t *testing.T) {
 	}
 	noGateway := dualStack
 	noGateway.IPv6Gateway = ""
+	badSubnet := dualStack
+	badSubnet.SubnetIPv6CIDRBlock = "2a05:d018:980:e00::"
 	v4Only := domain.NIC{MacAddress: "02:aa:bb:cc:dd:02", PrimaryIP: "10.0.1.26", SubnetCIDRBlock: "10.0.1.0/24"}
 
 	cases := []struct {
@@ -136,6 +138,7 @@ func TestGetNetDevicesCloudNICs(t *testing.T) {
 		{"ipv6", dualStack, true, "vf_02:aa:bb:cc:dd:01/2a05:d018:980:e00::25/64/fe80::200:17ff:fe39:2249", ""},
 		{"ipv6 requested, nic without ipv6", v4Only, true, "", "NIC 02:aa:bb:cc:dd:02"},
 		{"ipv6 requested, nic without ipv6 gateway", noGateway, true, "", "NIC 02:aa:bb:cc:dd:01"},
+		{"ipv6 subnet without prefix", badSubnet, true, "", "invalid subnet"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
