@@ -38,7 +38,7 @@ kubectl get wekacontainer -n NAMESPACE -l weka.io/cluster-name=CLUSTER_NAME -o c
 ```
 
 Weka status monitoring:
-The `upgrade_info.upgrade_phase` field in the `weka status --json` output provides insight into which part of the upgrade process is currently in progress (for example, differentiating between the drive, compute, or frontend upgrade phases).
+The `upgrade_info.upgrade_phase` field in the `weka status --json` output (`upgrade.phase` when wekactl is behind `weka`, feature flag `WekactlAsDefault`; for example `COMPUTE_UPGRADE`, or `NONE` when idle) provides insight into which part of the upgrade process is currently in progress (for example, differentiating between the drive, compute, or frontend upgrade phases).
 After the upgrade, `weka status` confirms that the cluster is running the new version.
 
 ### Upgrade Failure Detection
