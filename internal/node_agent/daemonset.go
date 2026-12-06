@@ -137,7 +137,7 @@ func NewNodeAgentDaemonSet(settings *services.NodeAgentSettings, operatorDeploym
 					Containers: []corev1.Container{{
 						Name:            nodeAgentContainerName,
 						Image:           config.Config.OperatorImage,
-						ImagePullPolicy: corev1.PullAlways,
+						ImagePullPolicy: corev1.PullIfNotPresent,
 						Command:         []string{"/weka-operator"},
 						Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: nodeAgentPort, Protocol: corev1.ProtocolTCP}},
 						Env:             env,

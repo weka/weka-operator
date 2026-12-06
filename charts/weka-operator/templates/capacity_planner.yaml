@@ -51,7 +51,7 @@ spec:
       containers:
         - name: capacity-planner
           image: "{{ .Values.image.repository }}:{{if not (empty .Values.image.tag)}}{{ .Values.image.tag }}{{else}}{{ .Chart.Version }}{{end}}"
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command: ["/bin/sleep"]
           args: ["infinity"]
           # NB: the operator image runs as root (like the manager container), so we do NOT set
