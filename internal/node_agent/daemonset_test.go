@@ -57,6 +57,9 @@ func TestNewNodeAgentDaemonSetDefaults(t *testing.T) {
 	if c.Name != "node-agent" || c.Image != "quay.io/weka.io/weka-operator:v1" {
 		t.Errorf("unexpected container: %s %s", c.Name, c.Image)
 	}
+	if c.ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Errorf("imagePullPolicy = %s", c.ImagePullPolicy)
+	}
 	if got := ds.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable; got.String() != "100%" {
 		t.Errorf("maxUnavailable = %s", got.String())
 	}
