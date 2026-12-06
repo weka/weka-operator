@@ -696,6 +696,7 @@ type WekaService interface {
 	DeleteNfsInterfaceGroup(ctx context.Context, interfaceGroupName string) error
 	EnsureNfsIpRanges(ctx context.Context, interfaceGroupName string, targetIpRanges []string) error
 	GetS3Cluster(ctx context.Context, featureFlags *domain.FeatureFlags) (*S3Cluster, error)
+	GetUpgradePhase(ctx context.Context) (string, error)
 	CreateS3Cluster(ctx context.Context, s3Params S3Params, featureFlags *domain.FeatureFlags) error
 	ListS3ClusterContainers(ctx context.Context) ([]int, error)
 	DeleteS3Cluster(ctx context.Context) error
@@ -2129,6 +2130,36 @@ func (c *CliWekaService) GetS3Cluster(ctx context.Context, featureFlags *domain.
 		return nil, err
 	}
 	return &s3Cluster, nil
+}
+
+func (c *CliWekaService) GetUpgradePhase(ctx context.Context) (string, error) {
+	var payload json.RawMessage
+	if err := c.RunJsonCmd(ctx, []string{"wekaauthcli", "status", "--json"}, "GetUpgradePhase", &payload); err != nil {
+		return "", err
+	}
+	return parseUpgradePhase(payload)
+}
+
+// The payload shape tells which CLI answered: feature flags follow LastAppliedImage, which lags the image exec runs in.
+func parseUpgradePhase(payload []byte) (string, error) {
+	var status struct {
+		Upgrade *struct {
+			Phase string `json:"phase"`
+		} `json:"upgrade"`
+		UpgradeInfo *struct {
+			Phase string `json:"upgrade_phase"`
+		} `json:"upgrade_info"`
+	}
+	if err := json.Unmarshal(payload, &status); err != nil {
+		return "", errors.Wrap(err, "parse upgrade phase")
+	}
+	switch {
+	case status.Upgrade != nil:
+		return status.Upgrade.Phase, nil
+	case status.UpgradeInfo != nil:
+		return status.UpgradeInfo.Phase, nil
+	}
+	return "", errors.New("weka status has neither 'upgrade' nor 'upgrade_info' object")
 }
 
 func (c *CliWekaService) ListClusterContainers(ctx context.Context) ([]WekaClusterContainer, error) {

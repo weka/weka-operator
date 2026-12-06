@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -937,94 +938,55 @@ func frontendRollOrder(s3, forwarders, nfs, smbw []*weka.WekaContainer) []*weka.
 }
 
 func (r *wekaClusterReconcilerLoop) prepareForUpgradeDrives(ctx context.Context, containers []*weka.WekaContainer, targetVersion string) error {
-	ctx, logger := instrumentation.CreateLogSpan(ctx, "prepareForUpgradeDrives")
-	defer logger.End()
-
-	executor, err := r.ExecService.GetExecutor(ctx, containers[0])
-	if err != nil {
-		return errors.Wrap(err, "failed to get executor for upgrade preparation")
-	}
-
-	cmd := `
-wekaauthcli status --json | grep upgrade_phase | grep -i drive || wekaauthcli debug jrpc prepare_leader_for_upgrade
-wekaauthcli status --json | grep upgrade_phase | grep -i drive ||  wekaauthcli debug jrpc upgrade_phase_start target_phase_type=DrivePhase target_version_name=` + targetVersion + `
-`
-
-	_, stderr, err := executor.ExecNamed(ctx, "PrepareForUpgradeDrives", []string{"bash", "-ce", cmd})
-	if err != nil {
-		return errors.Wrapf(err, "Failed to prepare for upgrade: %s", stderr.String())
-	}
-
-	return nil
+	return r.prepareUpgradePhase(ctx, "prepareForUpgradeDrives", containers, "drive", "wekaauthcli debug jrpc prepare_leader_for_upgrade",
+		"DrivePhase", targetVersion)
 }
 
 func (r *wekaClusterReconcilerLoop) prepareForUpgradeCompute(ctx context.Context, containers []*weka.WekaContainer, targetVersion string) error {
-	ctx, logger := instrumentation.CreateLogSpan(ctx, "prepareForUpgradeCompute")
-	defer logger.End()
-
-	executor, err := r.ExecService.GetExecutor(ctx, containers[0])
-	if err != nil {
-		return errors.Wrap(err, "failed to get executor for upgrade preparation")
-	}
-
-	cmd := `
-wekaauthcli status --json | grep upgrade_phase | grep -i compute || wekaauthcli debug jrpc upgrade_phase_finish
-wekaauthcli status --json | grep upgrade_phase | grep -i compute || wekaauthcli debug jrpc upgrade_phase_start target_phase_type=ComputeRollingPhase target_version_name=` + targetVersion + `
-`
-
-	_, stderr, err := executor.ExecNamed(ctx, "PrepareForUpgradeCompute", []string{"bash", "-ce", cmd})
-	if err != nil {
-		return errors.Wrapf(err, "Failed to prepare for upgrade: %s", stderr.String())
-	}
-
-	return nil
+	return r.prepareUpgradePhase(ctx, "prepareForUpgradeCompute", containers, "compute", "wekaauthcli debug jrpc upgrade_phase_finish",
+		"ComputeRollingPhase", targetVersion)
 }
 
 func (r *wekaClusterReconcilerLoop) prepareForUpgradeFrontend(ctx context.Context, containers []*weka.WekaContainer, targetVersion string) error {
-	ctx, logger := instrumentation.CreateLogSpan(ctx, "prepareForUpgradeFrontend")
-	defer logger.End()
-
-	if len(containers) == 0 {
-		logger.Info("No frontend containers found to upgrade")
-		return nil
-	}
-
-	executor, err := r.ExecService.GetExecutor(ctx, containers[0])
-	if err != nil {
-		return errors.Wrap(err, "failed to get executor for upgrade preparation")
-	}
-
-	cmd := `
-wekaauthcli status --json | grep upgrade_phase | grep -i frontend || wekaauthcli debug jrpc upgrade_phase_finish
-wekaauthcli status --json | grep upgrade_phase | grep -i frontend || wekaauthcli debug jrpc upgrade_phase_start target_phase_type=FrontendPhase target_version_name=` + targetVersion + `
-`
-	_, stderr, err := executor.ExecNamed(ctx, "PrepareForUpgradeFrontend", []string{"bash", "-ce", cmd})
-	if err != nil {
-		return errors.Wrapf(err, "Failed to prepare for upgrade: %s", stderr.String())
-	}
-
-	return nil
+	return r.prepareUpgradePhase(ctx, "prepareForUpgradeFrontend", containers, "frontend", "wekaauthcli debug jrpc upgrade_phase_finish",
+		"FrontendPhase", targetVersion)
 }
 
 func (r *wekaClusterReconcilerLoop) prepareForUpgradeDataServices(ctx context.Context, containers []*weka.WekaContainer, targetVersion string) error {
-	ctx, logger := instrumentation.CreateLogSpan(ctx, "prepareForUpgradeDataServices")
+	return r.prepareUpgradePhase(ctx, "prepareForUpgradeDataServices", containers, "dataserv", "wekaauthcli debug jrpc upgrade_phase_finish",
+		"DataservPhase", targetVersion)
+}
+
+// prepareUpgradePhase opens the upgrade phase matching phaseKeyword unless it is already open.
+// Re-opening a running phase would close it mid-roll.
+func (r *wekaClusterReconcilerLoop) prepareUpgradePhase(ctx context.Context, name string, containers []*weka.WekaContainer, phaseKeyword, beforeStartCmd, phaseType, targetVersion string) error {
+	ctx, logger := instrumentation.CreateLogSpan(ctx, name)
 	defer logger.End()
 
 	if len(containers) == 0 {
-		logger.Info("No data-services containers found to upgrade")
+		logger.Info("No containers found to upgrade", "phase", phaseKeyword)
 		return nil
 	}
 
-	executor, err := r.ExecService.GetExecutor(ctx, containers[0])
+	container := containers[0]
+	executor, err := r.ExecService.GetExecutor(ctx, container)
 	if err != nil {
 		return errors.Wrap(err, "failed to get executor for upgrade preparation")
 	}
 
-	cmd := `
-wekaauthcli status --json | grep upgrade_phase | grep -i dataserv || wekaauthcli debug jrpc upgrade_phase_finish
-wekaauthcli status --json | grep upgrade_phase | grep -i dataserv || wekaauthcli debug jrpc upgrade_phase_start target_phase_type=DataservPhase target_version_name=` + targetVersion + `
-`
-	_, stderr, err := executor.ExecNamed(ctx, "PrepareForUpgradeDataServices", []string{"bash", "-ce", cmd})
+	phase, err := services.NewWekaService(r.ExecService, container).GetUpgradePhase(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to get upgrade phase")
+	}
+	normalized := strings.ReplaceAll(strings.ToLower(phase), "_", "")
+	open := strings.Contains(normalized, phaseKeyword)
+	logger.Info("Current upgrade phase", "phase", phase, "keyword", phaseKeyword, "open", open)
+	if open {
+		return nil
+	}
+
+	cmd := beforeStartCmd + "\nwekaauthcli debug jrpc upgrade_phase_start target_phase_type=" + phaseType + " target_version_name=" + targetVersion + "\n"
+	_, stderr, err := executor.ExecNamed(ctx, name, []string{"bash", "-ce", cmd})
 	if err != nil {
 		return errors.Wrapf(err, "Failed to prepare for upgrade: %s", stderr.String())
 	}
