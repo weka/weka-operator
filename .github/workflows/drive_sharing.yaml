@@ -1,5 +1,5 @@
 # Optional (not a required check): runs the drive-sharing regression flow on its own k3s cluster of
-# Scalar backend VMs, requested through Port for the run and released after it.
+# Scalar backend VMs, which the testing service claims through Port for the execution and releases after it.
 # Runs on a PR that touches drive-sharing code (see PATHS below), or that has the label
 # `run_drive_sharing`. In a stack, only the topmost layer that touches it runs by default.
 # Every run starts a fresh execution. See doc/dev/ci-gate.md.
@@ -120,8 +120,8 @@ jobs:
     env:
       GOPRIVATE: github.com/weka
       WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
-      PORT_API_URL: ${{ vars.PORT_API_URL }}
-      CLUSTER_NAME: ds-${{ github.run_id }}-${{ github.run_attempt }}
+      # Tags the execution's comment, so the stop step finds it when create's reply was lost.
+      CI_RUN_TAG: ds-${{ github.run_id }}-${{ github.run_attempt }}
       VM_COUNT: ${{ vars.DRIVE_SHARING_VM_COUNT || '6' }}
     runs-on: scalar-runners
     steps:
@@ -150,8 +150,7 @@ jobs:
 
       - name: Validate required variables
         run: |
-          for v in CI_OPERATOR_REPO CI_HELM_REPO WEKA_TESTING_SERVICE_URL PORT_API_URL DRIVE_SHARING_WEKA_IMAGE \
-                   PORT_CLIENT_ID PORT_CLIENT_SECRET; do
+          for v in CI_OPERATOR_REPO CI_HELM_REPO WEKA_TESTING_SERVICE_URL DRIVE_SHARING_WEKA_IMAGE; do
             if [ -z "${!v}" ]; then
               echo "::error::$v repository variable or secret is not set."
               exit 1
@@ -161,8 +160,6 @@ jobs:
           CI_OPERATOR_REPO: ${{ vars.CI_OPERATOR_REPO }}
           CI_HELM_REPO: ${{ vars.CI_HELM_REPO }}
           DRIVE_SHARING_WEKA_IMAGE: ${{ vars.DRIVE_SHARING_WEKA_IMAGE }}
-          PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
-          PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
 
       - name: Find operator build already published for this commit
         id: prev
@@ -214,55 +211,21 @@ jobs:
           echo "operator_image=$operator_image" >> "$GITHUB_ENV"
           echo "operator_helm_image=$operator_helm_image" >> "$GITHUB_ENV"
 
-      - name: Get a VM cluster
-        id: vms
-        env:
-          PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
-          PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # The claim belongs to the author of the commit under test (Port runs the request as them).
-          PORT_RUN_AS=$(curl -sSf --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA" | jq -r '.commit.author.email // empty') || PORT_RUN_AS=""
-          export PORT_RUN_AS
-          operator/.github/scripts/vm_cluster.sh acquire "$CLUSTER_NAME" "$VM_COUNT" 3h
-
-      - name: Register the cluster with the testing service
-        id: register
-        env:
-          VAULT_PATH: ${{ steps.vms.outputs.vault_path }}
-        run: |
-          jq -n --arg c "$CLUSTER_NAME" --arg p "$VAULT_PATH" '{contextName: $c, vaultPath: $p, vaultKey: "kubeconfig"}' \
-            | curl --fail-with-body --retry 3 --retry-delay 5 --retry-all-errors -sS -X POST \
-                "$WEKA_TESTING_SERVICE_URL/api/vault-kubeconfigs" -H "Content-Type: application/json" -d @- \
-            || curl -sSf "$WEKA_TESTING_SERVICE_URL/api/vault-kubeconfigs/$CLUSTER_NAME" >/dev/null  # a retry after a lost reply gets 409
-          # The runner has no Vault or kubectl: the testing service reports the nodes.
-          for i in $(seq 45); do  # 15 min
-            ready=$(curl --max-time 20 -sSf "$WEKA_TESTING_SERVICE_URL/api/kube-contexts/$CLUSTER_NAME/nodes" \
-              | jq '[.nodes[]|select(.ready)]|length') || ready=0
-            echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] nodes Ready: $ready/$VM_COUNT"
-            (( ready >= VM_COUNT )) && exit 0
-            sleep 20
-          done
-          echo "::error::$CLUSTER_NAME has fewer than $VM_COUNT Ready nodes after 15m"
-          exit 1
-
       - name: Create drive-sharing-regression execution
         id: create_execution
         env:
           WEKA_IMAGE: ${{ vars.DRIVE_SHARING_WEKA_IMAGE }}
         run: |
           BODY=$(jq -n \
-            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }}" \
+            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }} [$CI_RUN_TAG]" \
             --arg operator_version "${operator_image##*:}" \
             --arg operator_image_repo "${operator_image%:*}" \
             --arg operator_helm_image_repo "${operator_helm_image%:*}" \
             --arg weka_image "$WEKA_IMAGE" \
-            --arg kube_context "$CLUSTER_NAME" \
+            --arg vm_count "$VM_COUNT" \
             '{
               "flowName": "drive-sharing-regression",
-              "kubeContext": $kube_context,
+              "kubeContext": "vm",
               "comment": $comment,
               "config": {
                 "flowName": "drive-sharing-regression",
@@ -270,6 +233,7 @@ jobs:
                 "operator-image": $operator_image_repo,
                 "operator-helm-image": $operator_helm_image_repo,
                 "weka-image": $weka_image,
+                "vm-count": ($vm_count | tonumber),
                 "pre-clean-env": true,
                 "runs-in-lab": true
               }
@@ -301,17 +265,8 @@ jobs:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
         run: operator/.github/scripts/run_testing_flow.sh stop
 
-      # Before unregistering: on cancel GitHub gives the cleanup steps about 5 minutes, which the
-      # unregister retries alone can use up, leaving the VMs claimed until the TTL.
-      - name: Release the VM cluster
-        if: always() && steps.vms.outcome != 'skipped'
-        env:
-          PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
-          PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
-        run: operator/.github/scripts/vm_cluster.sh release "$CLUSTER_NAME"
-
-      # Before unregistering, for the same cancel window; a cancelled verdict does not wait for
-      # the investigation.
+      # On cancel GitHub gives the cleanup steps about 5 minutes; a cancelled verdict does not wait
+      # for the investigation.
       - name: Report drive-sharing result to the Slack thread
         if: always()
         # Never a CI verdict, and has to survive a job that died before the checkout.
@@ -327,15 +282,3 @@ jobs:
           job-status: ${{ job.status }}
           execution-id: ${{ steps.create_execution.outputs.execution_id }}
           service-url: ${{ vars.WEKA_TESTING_SERVICE_URL }}
-
-      - name: Unregister the cluster from the testing service
-        if: always() && steps.register.outcome != 'skipped'
-        # 409 while the stopped execution still holds the context.
-        run: |
-          for i in $(seq 10); do
-            code=$(curl --max-time 20 -sS -o /dev/null -w '%{http_code}' -X DELETE "$WEKA_TESTING_SERVICE_URL/api/vault-kubeconfigs/$CLUSTER_NAME") || code=000
-            case $code in 2??|404) exit 0 ;; esac
-            echo "DELETE returned HTTP $code, retrying"
-            sleep 30
-          done
-          echo "::warning::could not unregister $CLUSTER_NAME from the testing service"
