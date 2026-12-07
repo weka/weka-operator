@@ -2,15 +2,19 @@
 # Used by drive_sharing.yaml. Subcommands against the testing service:
 #   create  - POST $BODY as a new execution. Writes step output execution_id.
 #   wait    - poll $EXECUTION_ID every 60 s until it succeeds; fails on any other final status,
-#             after 5 consecutive unreadable polls, or after 120 minutes.
+#             after 5 consecutive unreadable polls, or after 180 minutes (the VM claim, up to 1 h
+#             when the pool is busy, is part of the execution).
 #   stop    - best-effort stop of $EXECUTION_ID, or, when it is empty (create's reply was lost or the
-#             job was cancelled first), of every running/pending execution on $CLUSTER_NAME; never fails.
-# Env: WEKA_TESTING_SERVICE_URL, BODY, EXECUTION_ID, CLUSTER_NAME.
+#             job was cancelled first), of every running/pending execution whose comment carries
+#             [$CI_RUN_TAG]; never fails.
+# Env: WEKA_TESTING_SERVICE_URL, BODY, EXECUTION_ID, CI_RUN_TAG.
 set -euo pipefail
 
 create() {
   local resp code
-  # No retries: a retried POST the service already accepted gets a 409 and loses the execution id.
+  # No retries: every run posts kubeContext "vm", which the service never locks (each execution
+  # gets its own cluster), so a retried POST the service already accepted would start a second
+  # execution and claim a second set of VMs.
   resp=$(curl -sS -w "\n%{http_code}" \
     -X POST "$WEKA_TESTING_SERVICE_URL/api/executions" -H "Content-Type: application/json" -d "$BODY")
   code=$(tail -n1 <<< "$resp")
@@ -30,7 +34,7 @@ create() {
 }
 
 wait_for() {
-  local max_polls=120 max_empty=5 empty=0 status code rc i name=drive-sharing-regression
+  local max_polls=180 max_empty=5 empty=0 status code rc i name=drive-sharing-regression
   local curl_err resp_body
   curl_err=$(mktemp); resp_body=$(mktemp)
   for ((i=1; i<=max_polls; i++)); do
@@ -70,15 +74,16 @@ wait_for() {
 
 stop() {
   local ids="${EXECUTION_ID:-}" id
-  if [[ -z "$ids" && -n "${CLUSTER_NAME:-}" ]]; then
-    # The kube context is unique to this run, so whatever runs on it is ours.
-    ids=$(curl --fail --max-time 20 -sS "$WEKA_TESTING_SERVICE_URL/api/executions?kubeContext=$CLUSTER_NAME" \
-      | jq -r '(.executions // [])[]|select(.status == "running" or .status == "pending")|.id') \
-      || { echo "::warning::could not list executions on $CLUSTER_NAME"; return 0; }
+  if [[ -z "$ids" && -n "${CI_RUN_TAG:-}" ]]; then
+    # The tag is unique to this run, so an execution carrying it is ours.
+    ids=$(curl --fail --max-time 20 -sS "$WEKA_TESTING_SERVICE_URL/api/executions?kubeContext=vm" \
+      | jq -r --arg tag "[$CI_RUN_TAG]" '(.executions // [])[]
+          | select((.status == "running" or .status == "pending") and ((.comment // "") | contains($tag)))|.id') \
+      || { echo "::warning::could not list executions tagged $CI_RUN_TAG"; return 0; }
   fi
   if [[ -z "$ids" ]]; then echo "no execution to stop"; return 0; fi
   for id in $ids; do
-    # Bounded: on cancel, GitHub's short cleanup window must still fit the VM release after this.
+    # Bounded: on cancel, GitHub's short cleanup window must still fit the Slack report after this.
     curl --fail --max-time 20 --retry 2 --retry-delay 5 -sS -X POST \
       "$WEKA_TESTING_SERVICE_URL/api/executions/$id/stop" \
       -H "Content-Type: application/json" \
