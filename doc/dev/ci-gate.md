@@ -127,7 +127,7 @@ Slack is best-effort throughout: every failure is a `::warning::`, never a job v
 ## Drive-sharing regression (optional)
 
 `.github/workflows/drive_sharing.yaml` runs the `drive-sharing-regression` flow on a k3s cluster of
-Scalar backend VMs that it requests for the run. It is not a required check: a failure shows on the PR
+Scalar backend VMs that the testing service claims for the run. It is not a required check: a failure shows on the PR
 but does not block the merge, and ci-gate ignores it. It does not use the ci-gate lab, so the two never
 wait for each other, and runs of different PRs run in parallel.
 
@@ -145,26 +145,20 @@ wait for each other, and runs of different PRs run in parallel.
   commit are ignored whatever their status, only the operator image is reused.
 - The operator is built from the PR's head commit (not GitHub's merge commit), and an image already
   published for that commit is reused.
-- After building the operator, `.github/scripts/vm_cluster.sh acquire` files a Port Machine Request for
-  `DRIVE_SHARING_VM_COUNT` (default 6) VMs under claim `ds-<run id>-<attempt>` with a 3 h TTL, run as
-  the author of the PR's head commit (Port's `run_as`), so the claim and kubeporter's Slack messages are
-  theirs; if Port has no user with that email, the CI service user owns it. A
-  rejected request (VM pool busy) is retried every 2 min for up to 1 h, then the run fails. Once Port
-  links the cluster's kubeconfig in Vault, the job registers it with the testing service as a kube
-  context of the same name and waits (up to 15 min) for all VMs to be Ready nodes.
-- The execution runs on that context with weka image `DRIVE_SHARING_WEKA_IMAGE`. Afterwards, whatever
-  the outcome, the job stops a still-running execution (when the reply to its create request was lost,
-  whatever runs on the run's kube context), releases the claim and unregisters the context;
-  the TTL frees the VMs if that fails. A Machine Request fulfilled after the job already released
-  (acquire timed out or was cancelled) keeps its VMs until that 3 h TTL. The job's limit is 5 h.
+- The execution runs with `kubeContext: "vm"`: the testing service claims `DRIVE_SHARING_VM_COUNT`
+  (default 6) Scalar backend VMs through Port for it, runs the flow on their k3s cluster with weka image
+  `DRIVE_SHARING_WEKA_IMAGE`, and releases them when the execution ends, whatever the outcome. Waiting
+  for a busy VM pool, the claim's TTL and the progress shown in step `AcquireVMCluster` are the
+  service's: see weka-k8s-testing's README, [Running on a fresh VM cluster](https://github.com/weka/weka-k8s-testing#running-on-a-fresh-vm-cluster-kubecontext-vm).
+  The service never locks `vm` itself, so runs of different PRs each get their own VMs and run in
+  parallel. The job waits up to 3 h for the execution, and its limit is 5 h.
+- Afterwards, if the job failed or was cancelled, it stops a still-running execution; when the reply to
+  its create request was lost, it finds the execution by the tag `[ds-<run id>-<attempt>]` in its comment.
 - A new push cancels the PR's previous run, which stops its remote execution and releases its VMs.
 - Slack: like ci-gate (see [Slack](#slack), same settings), but in a thread of its own per PR, marked
   `[drive-sharing <repo>#<pr>]`: a started reply, then the result, with the investigation on failure.
-- The claim owner is taken from the head commit's author email, a git field anyone with push access can
-  set: the claim can be filed under someone else. It only misattributes the claim; it grants nothing.
-- Settings: secrets `PORT_CLIENT_ID`, `PORT_CLIENT_SECRET` (a Port service user); variables
-  `PORT_API_URL` (Port API base, ending in `/v1`), `DRIVE_SHARING_WEKA_IMAGE`, optional
-  `DRIVE_SHARING_VM_COUNT`, and `WEKA_TESTING_SERVICE_URL`.
+- Settings: variables `DRIVE_SHARING_WEKA_IMAGE`, optional `DRIVE_SHARING_VM_COUNT`, and
+  `WEKA_TESTING_SERVICE_URL`.
 
 ## Known limits
 
