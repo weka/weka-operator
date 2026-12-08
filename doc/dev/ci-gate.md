@@ -1,8 +1,8 @@
 # ci-gate: the required check for stacked PRs
 
 `ci-gate` is the only required status check on `main`. It is produced by
-`.github/workflows/ci_gate.yaml`, which runs the upgrade-extended and clients-only tests on
-the lab cluster. Stacked PRs (GitHub native stacks, `gh stack`) are tested once per stack, on
+`.github/workflows/ci_gate.yaml`, which runs the upgrade-extended and clients-only tests (see
+[Test clusters](#test-clusters)). Stacked PRs (GitHub native stacks, `gh stack`) are tested once per stack, on
 the top layer, and lower layers cannot be merged untested. There is no merge queue.
 
 ## How it works
@@ -27,33 +27,39 @@ the top layer, and lower layers cannot be merged untested. There is no merge que
   to `success`, so "Merge stack" on the tested layer can merge everything below it.
 - A skip counts as a pass for that PR. A lower layer inherits the pass only if it is
   skippable on its own (same label, or its own commits are all chore/docs/ci).
-- One execution at a time on the lab cluster: runs of different PRs wait for each other
-  (turnstyle, oldest run first, held for the whole run). Each test job also waits until the lab
-  kube contexts are not `in_use` on the testing service, which covers a clients-only re-run
-  (it skips turnstyle) and executions started outside CI.
-  A new push to a PR cancels that PR's running job and stops its remote execution.
+- A new push to a PR cancels that PR's running job and stops its remote executions.
 
-## Continue vs from scratch
+## Test clusters
 
-upgrade-extended looks at its own earlier attempts on the same commit, across all ci-gate runs and
-re-run attempts, before starting. clients-only is short and always starts from scratch, on the
-backend currently on the lab.
+Every run starts fresh executions; only the operator image is reused when one was already
+published for the commit (job `publish_operator`, read back from its `Operator versions: ...`
+notice). The two tests run in parallel after it:
 
-| Situation | Result |
-|---|---|
-| New commit | from scratch |
-| `run_ci_gate` just added (first attempt of that run) | from scratch, but still fails if the previous execution is `running` / `pending` |
-| Newest earlier job on this commit with an execution succeeded, or none started one | from scratch |
-| Its execution is `failed` / `interrupted` (a cancelled job stops it: `interrupted`) | `POST /api/executions/{id}/continue`, same id polled |
-| ... but another execution used the lab (`operator-mq-ci` / `ocp_clients`) since it stopped | from scratch |
-| Its execution has any other status (`running`, `pending`, unknown) | job fails, nothing started |
-| Continue call returns an error | job fails, no fallback to from scratch |
+- **upgrade-extended** runs on the shared lab cluster `operator-mq-ci` when it is free. When
+  another run holds it (409 `CONTEXT_IN_USE`), it runs with `kubeContext: "vm"` instead: the
+  testing service claims 8 Scalar backend VMs through Port for the execution and releases them when
+  it ends, whatever the outcome. On VMs the cluster is sized for them (2 NVMe and about 56 GiB of
+  pod memory each): 2 drives per container, 1-core drive and compute containers, 10000 MiB compute
+  hugepages, and `weka-dir-on-root-disk` because the VMs' data disk is small; drivers come from
+  drivers.weka.io. The Slack thread says which one it started on.
+- **clients-only** runs on the shared OpenShift cluster (`ocp_clients`) and joins the WEKA cluster
+  on `operator-mq-ci`, whichever run left it there, with `backend-context: operator-mq-ci`. The
+  testing service copies that cluster's client, CSI and pull secrets into the OpenShift namespace,
+  fills in the join IPs, refuses (409 `BACKEND_EXECUTION_ERROR`) when the WekaCluster is not
+  `Ready`, and holds `operator-mq-ci` while clients-only runs, so no upgrade starts under it (see
+  the weka-k8s-testing README, "Joining another context's WEKA cluster"). The clients' WEKA image
+  must be a release that drivers.weka.io has drivers for.
+- Both contexts run one execution at a time across all PRs: clients-only waits until both are
+  free (`wait_for_lab.sh`), and waits again when another run takes one first (409
+  `CONTEXT_IN_USE`), for up to 150 min in all. When this run's upgrade-extended got
+  `operator-mq-ci`, clients-only waits for it to finish.
+- A busy VM pool is retried for up to 1 h inside each VM execution (step `AcquireVMCluster`). The
+  jobs wait up to 3 h for each execution, and their limit is 5 h.
+- If a job fails or is cancelled, it stops its still-running executions; when the reply to a create
+  request was lost, it finds them by the tag `[upg-<run id>-<attempt>]` or `[co-<run id>-<attempt>]` in
+  their comment.
 
-The execution id is read from the job's `Execution: ...` notice annotation. The operator image
-published for the commit is read the same way (`Operator versions: ...`), and Publish Operator
-is skipped when one exists - also on a `run_ci_gate` run, which restarts the lab executions only.
-
-To test: `POST /api/executions/{id}/stop` on the running execution, then re-run the failed jobs.
+To re-test a commit, re-run the failed jobs: they start new executions.
 
 ## Expected behaviour
 
@@ -69,7 +75,7 @@ Stack notation: `main <- A <- B <- C`, C is the top. "Expected" means no status,
 | C's tests fail | pending | pending | failure | nothing merges; push a fix to C or below |
 | Push to A while C is green | Expected (new SHA) | stale | stale, needs rebase | `gs sync`, then C re-tests and re-greens A and B |
 | Amend C while its tests run | pending | pending | old run cancelled, new run tests | remote execution of the old run stopped |
-| `run_ci_gate` on B | pending, then success | tests run from scratch, own result | untouched | "Merge stack" on B lands A+B; label removed when the run ends |
+| `run_ci_gate` on B | pending, then success | tests run, own result | untouched | "Merge stack" on B lands A+B; label removed when the run ends |
 | `skip_ci_gate` on C, A and B have code commits | Expected | Expected | success | skip does not reach non-skippable layers |
 | `skip_ci_gate` on C, A is chore-only, B has code | success ("chore/docs/ci only") | Expected | success | only the skippable layer inherits |
 | All commits in the stack are chore/docs/ci | success | success | success (no tests) | same as skip on C |
@@ -83,7 +89,7 @@ Stack notation: `main <- A <- B <- C`, C is the top. "Expected" means no status,
 
 | Label | Effect |
 |---|---|
-| `run_ci_gate` | One-shot: run the tests from scratch on this PR, even if it is a lower layer; layers below it are held and greened like for a top. Removed automatically when the run ends. |
+| `run_ci_gate` | One-shot: run the tests on this PR, even if it is a lower layer; layers below it are held and greened like for a top. Removed automatically when the run ends. |
 | `skip_ci_gate` | Count the tests as passed for this PR without running them. Reaches lower layers only if they are skippable themselves. |
 
 ## Slack
@@ -94,9 +100,9 @@ Each PR gets one thread on the channel. The `gate` job posts the parent when the
 ```
 :rocket: CI started - PR #123, owner @someone
   :hourglass: upgrade-extended started      <- execution + run links
-  :white_check_mark: upgrade-extended passed
   :hourglass: clients-only started
   :x: clients-only failed                   <- + the testing service's investigation
+  :white_check_mark: upgrade-extended passed
 ```
 
 On a failure the reply carries the testing service's AI root-cause analysis
@@ -180,9 +186,8 @@ wait for each other, and runs of different PRs run in parallel.
   reusing the old one; nothing else breaks.
 - A cancelled run stops its execution, which the testing service records as `interrupted`
   rather than `failed`, so no investigation is produced and the reply carries the status alone.
-- On a failure the report step waits up to ~5.5m for the investigation, and it runs on the lab
-  runner, so the cluster stays reserved for that long after the test itself has finished.
+- On a failure the report step waits up to ~5.5m for the investigation.
 - `run_ci_gate` is removed when its run ends, pass or fail. On a **lower** layer, both re-running
   that run and pushing a fix afterwards give a blocked run (gate green, tests skipped, a red
-  status stays). Add the label again: that run starts from scratch.
+  status stays). Add the label again.
 - Old PRs whose branch predates `ci_gate.yaml` cannot report the status; rebase them.
