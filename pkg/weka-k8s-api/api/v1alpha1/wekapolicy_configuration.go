@@ -64,6 +64,9 @@ type PodRotationSpec struct {
 
 // CsiSpec groups settings of the embedded CSI deployment
 type CsiSpec struct {
+	// InstallationEnabled controls whether the operator installs CSI for WekaClients. When unset, the operator's
+	// CSI_INSTALLATION_ENABLED setting applies.
+	InstallationEnabled *bool `json:"installationEnabled,omitempty"`
 	// MetricsEnabled controls the Prometheus metrics endpoints of the CSI controller, the CSI node
 	// plugin and the controller sidecars. Enabled by default.
 	MetricsEnabled *bool `json:"metricsEnabled,omitempty"`
