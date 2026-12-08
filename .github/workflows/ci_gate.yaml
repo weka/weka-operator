@@ -7,8 +7,7 @@
 # - the top of a stack (or any layer with label `run_ci_gate`) runs the tests, marks the
 #   layers below `pending` while it runs and `success` when it passes, so a human can merge the
 #   stack up to that layer with "Merge stack";
-# - adding `run_ci_gate` starts the lab tests from scratch and the label is removed when the run
-#   ends; any other run on the same SHA continues the last failed or interrupted execution;
+# - adding `run_ci_gate` runs the tests and the label is removed when the run ends;
 # - label `skip_ci_gate`, or a PR whose commits are all chore/docs/ci, counts as a pass for
 #   that PR; a lower layer inherits such a pass only if it is skippable itself (same label, or
 #   its own commits are all chore/docs/ci).
@@ -22,13 +21,12 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  checks: read          # previous executions are found through job annotations
+  checks: read          # the published operator build is found through job annotations
   statuses: write   # post the `ci-gate` status
-  actions: write    # wait step lists runs; gate cancels redundant lower-layer runs
+  actions: write    # gate cancels redundant lower-layer runs
 
 # One run at a time per PR: re-pushing a PR cancels its own stale run, so that run cannot mark
 # the layers below green after the newer run held them. Runs of other PRs are never cancelled.
-# Hardware serialization across PRs is the "Wait for the test hardware" step, not this group.
 # A label event for anything but the two gate labels parks itself in its own group: adding an
 # unrelated label must not cancel a running test.
 concurrency:
@@ -38,8 +36,6 @@ concurrency:
 env:
   INITIAL_WEKA_VERSION: "quay.io/weka.io/weka-in-container:4.4.23"
   NEW_WEKA_VERSION: "quay.io/weka.io/weka-in-container:5.1.20.7"
-  # Clusters the lab tests run on: no continue once another execution used either of them.
-  LAB_KUBE_CONTEXTS: "operator-mq-ci ocp_clients"
 
 jobs:
   gate:
@@ -266,17 +262,18 @@ jobs:
             *Target:* `${{ github.base_ref }}`
             *Owner:* ${{ steps.owner.outputs.mention }}
 
-  upgrade_extended_test:
+  publish_operator:
+    # Builds the operator once for both test jobs, which then run in parallel.
     needs: [gate]
     if: |
       needs.gate.result == 'success' &&
       needs.gate.outputs.skip_test != 'true'
     env:
       GOPRIVATE: github.com/weka
-    name: upgrade_extended_test
     outputs:
-      operator_image: ${{ steps.set-operator-versions.outputs.operator_image }}
-      operator_helm_image: ${{ steps.set-operator-versions.outputs.operator_helm_image }}
+      operator_version: ${{ steps.set-operator-versions.outputs.operator_version }}
+      operator_image_repo: ${{ steps.set-operator-versions.outputs.operator_image_repo }}
+      operator_helm_image_repo: ${{ steps.set-operator-versions.outputs.operator_helm_image_repo }}
     runs-on: scalar-runners
     steps:
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -287,23 +284,11 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Checkout operator repository
-        # Before everything else: the `always()` Slack step at the end of the job runs a local
-        # action out of this checkout, and has to report failures that happen this early too
-        # (dind still down, an unset variable).
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: operator
           submodules: true
           token: ${{ steps.app-token.outputs.token }}
-
-      - name: Wait for the test hardware
-        # One execution at a time on the lab cluster (operator-mq-ci), across all PRs. Newer runs
-        # wait for older in-progress runs of this workflow; nothing is dropped. (A global
-        # `concurrency` group would drop runs: GitHub keeps only one pending run per group.)
-        uses: softprops/turnstyle@3805450be63b8c80577dc253e8c17e9132036df4 # v3.3.3
-        with:
-          same-branch-only: false
-          poll-interval-seconds: 30
 
       - name: Check Docker
         # The dind sidecar of the ephemeral runner may still be starting up.
@@ -314,40 +299,23 @@ jobs:
 
       - name: Validate required variables
         run: |
-          if [ -z "${{ vars.CI_OPERATOR_REPO }}" ]; then
-            echo "::error::CI_OPERATOR_REPO repository variable is not set. Please set it in Settings → Secrets and variables → Actions → Variables"
-            exit 1
-          fi
-          if [ -z "${{ vars.CI_HELM_REPO }}" ]; then
-            echo "::error::CI_HELM_REPO repository variable is not set. Please set it in Settings → Secrets and variables → Actions → Variables"
-            exit 1
-          fi
-          if [ -z "${{ vars.WEKA_TESTING_SERVICE_URL }}" ]; then
-            echo "::error::WEKA_TESTING_SERVICE_URL repository variable is not set."
-            exit 1
-          fi
-          echo "CI_OPERATOR_REPO is set to: ${{ vars.CI_OPERATOR_REPO }}"
-          echo "CI_HELM_REPO is set to: ${{ vars.CI_HELM_REPO }}"
-          echo "WEKA_TESTING_SERVICE_URL is set to: ${{ vars.WEKA_TESTING_SERVICE_URL }}"
-
-      - name: Wait for the lab to be free
+          for v in CI_OPERATOR_REPO CI_HELM_REPO; do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v repository variable is not set."
+              exit 1
+            fi
+          done
         env:
-          WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
-        run: operator/.github/scripts/wait_for_lab.sh
+          CI_OPERATOR_REPO: ${{ vars.CI_OPERATOR_REPO }}
+          CI_HELM_REPO: ${{ vars.CI_HELM_REPO }}
 
-      - name: Find previous execution on this commit
-        # Continue by default: a failed or interrupted execution of this job on the same commit
-        # (GH re-run, reopen, ...) is resumed instead of restarted. Adding run_ci_gate starts from
-        # scratch; a GH re-run of that run keeps the `labeled` payload, hence the attempt check.
-        # Also finds the operator already published for this commit, so Publish can be skipped.
+      - name: Find operator build already published for this commit
         id: prev
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          JOB: upgrade_extended_test
-          FRESH: ${{ github.event.action == 'labeled' && github.event.label.name == 'run_ci_gate' && github.run_attempt == 1 }}
-          WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
-        run: operator/.github/scripts/find_previous_execution.sh
+          JOB: publish_operator
+        run: operator/.github/scripts/find_published_operator.sh
 
       - name: Publish Operator
         if: steps.prev.outputs.operator_image == ''
@@ -370,48 +338,63 @@ jobs:
             --helm-username="env://HELM_USERNAME"
             --helm-password="env://HELM_PASSWORD"
             --output ${{ github.workspace }}/versions
-      
-      - name: Set Operator Versions (to output and environment variables)
+
+      - name: Set Operator Versions
         id: set-operator-versions
         env:
           PREV_OPERATOR_IMAGE: ${{ steps.prev.outputs.operator_image }}
           PREV_OPERATOR_HELM_IMAGE: ${{ steps.prev.outputs.operator_helm_image }}
         run: |
-          echo "Setting operator versions as environment variables"
           if [[ -n "$PREV_OPERATOR_IMAGE" ]]; then
             operator_image=$PREV_OPERATOR_IMAGE
             operator_helm_image=$PREV_OPERATOR_HELM_IMAGE
           else
-            versions=$(cat ${{ github.workspace }}/versions)
+            versions=$(cat "${{ github.workspace }}/versions")
             operator_image=$(echo "$versions" | head -n 1)
             operator_helm_image=$(echo "$versions" | tail -n 1)
           fi
-          # Read back by the "Find previous execution" step of later runs on this commit.
+          # Read back by the "Find operator build" step of later runs on this commit.
           echo "::notice::Operator versions: $operator_image $operator_helm_image"
+          {
+            echo "operator_version=${operator_image##*:}"
+            echo "operator_image_repo=${operator_image%:*}"
+            echo "operator_helm_image_repo=${operator_helm_image%:*}"
+          } >> "$GITHUB_OUTPUT"
 
-          echo "Operator Image: $operator_image"
-          echo "Operator Helm Image: $operator_helm_image"
-          
-          echo "operator_image=$operator_image" >> $GITHUB_ENV
-          echo "operator_helm_image=$operator_helm_image" >> $GITHUB_ENV
-
-          echo "operator_image=$operator_image" >> $GITHUB_OUTPUT
-          echo "operator_helm_image=$operator_helm_image" >> $GITHUB_OUTPUT
+  upgrade_extended_test:
+    needs: [gate, publish_operator]
+    if: |
+      needs.gate.result == 'success' &&
+      needs.gate.outputs.skip_test != 'true'
+    timeout-minutes: 300
+    env:
+      WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
+      # Tags the execution's comment, so the stop step finds it when create's reply was lost.
+      CI_RUN_TAG: upg-${{ github.run_id }}-${{ github.run_attempt }}
+      TEST_NAME: upgrade-extended
+      OPERATOR_VERSION: ${{ needs.publish_operator.outputs.operator_version }}
+      OPERATOR_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_image_repo }}
+      OPERATOR_HELM_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_helm_image_repo }}
+    name: upgrade_extended_test
+    runs-on: scalar-runners
+    steps:
+      - name: Checkout operator repository
+        # Before everything else: the `always()` Slack step at the end of the job runs a local
+        # action out of this checkout.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: operator
+          sparse-checkout: .github
 
       - name: Create upgrade-extended execution
+        # On the shared lab cluster operator-mq-ci when it is free. When another run holds it (409
+        # CONTEXT_IN_USE), on a cluster of backend VMs the testing service claims for this
+        # execution and releases when it ends. Sized for VMs: 2 NVMe and ~56 GiB of pod memory
+        # each, and the WEKA directory on the root disk because the VMs' data disk is small.
         id: create_execution
-        env:
-          PREV_EXECUTION_ID: ${{ steps.prev.outputs.execution_id }}
         run: |
-          OPERATOR_VERSION=$(echo "${{ env.operator_image }}" | sed 's/.*://')
-          OPERATOR_IMAGE_REPO=$(echo "${{ env.operator_image }}" | sed 's/:.*//')
-          OPERATOR_HELM_IMAGE_REPO=$(echo "${{ env.operator_helm_image }}" | sed 's/:.*//')
-
           BODY=$(jq -n \
-            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }}" \
-            --arg operator_version "$OPERATOR_VERSION" \
-            --arg operator_image_repo "$OPERATOR_IMAGE_REPO" \
-            --arg operator_helm_image_repo "$OPERATOR_HELM_IMAGE_REPO" \
+            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }} [$CI_RUN_TAG]" \
             --arg initial_version "${{ env.INITIAL_WEKA_VERSION }}" \
             --arg new_version "${{ env.NEW_WEKA_VERSION }}" \
             '{
@@ -420,45 +403,29 @@ jobs:
               "comment": $comment,
               "config": {
                 "flowName": "upgrade-extended",
-                "operator-version": $operator_version,
-                "operator-image": $operator_image_repo,
-                "operator-helm-image": $operator_helm_image_repo,
+                "operator-version": $ENV.OPERATOR_VERSION,
+                "operator-image": $ENV.OPERATOR_IMAGE_REPO,
+                "operator-helm-image": $ENV.OPERATOR_HELM_IMAGE_REPO,
                 "initial-version": $initial_version,
                 "new-version": $new_version,
                 "namespace": "test-upgrade-extended",
                 "cluster-name": "upgrade-extended",
-                "node-selector": {"weka.io/dedicated": "upgrade-extended"},
                 "cleanup": "on-start",
                 "runs-in-lab": true,
                 "with-s3": true,
-                "with-data-services": true,
-                "local-builder": true
+                "with-data-services": true
               }
             }')
-
-          POST_PATH=/api/executions; ACTION=started
-          if [[ -n "$PREV_EXECUTION_ID" ]]; then
-            POST_PATH=/api/executions/$PREV_EXECUTION_ID/continue; BODY='{}'; ACTION=continued
+          LAB_BODY=$(jq '.config += {"node-selector": {"weka.io/dedicated": "upgrade-extended"}, "local-builder": true}' <<< "$BODY")
+          VM_BODY=$(jq '.kubeContext = "vm" | .config += {"vm-count": 8, "num-drives": 2, "drive-cores": 1,
+            "compute-cores": 1, "compute-hugepages": 10000, "weka-dir-on-root-disk": true}' <<< "$BODY")
+          if out=$(BODY=$LAB_BODY operator/.github/scripts/run_testing_flow.sh create 2>&1); then
+            echo "$out"; echo "where=operator-mq-ci" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          HTTP_RESPONSE=$(curl --retry 3 --retry-delay 5 --retry-connrefused -sS \
-            -w "\n%{http_code}" \
-            -X POST "${{ vars.WEKA_TESTING_SERVICE_URL }}$POST_PATH" \
-            -H "Content-Type: application/json" \
-            -d "$BODY")
-          HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -n1)
-          RESPONSE=$(echo "$HTTP_RESPONSE" | sed '$d')
-          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
-            echo "::error::testing service POST $POST_PATH returned HTTP $HTTP_CODE. Response: $RESPONSE"
-            exit 1
-          fi
-          EXECUTION_ID=${PREV_EXECUTION_ID:-$(echo "$RESPONSE" | jq -r '.execution_id // empty')}
-          if [ -z "$EXECUTION_ID" ]; then
-            echo "::error::testing service did not return execution_id. Response: $RESPONSE"
-            exit 1
-          fi
-          echo "::notice::Execution: ${{ vars.WEKA_TESTING_SERVICE_URL }}/execution/$EXECUTION_ID"
-          echo "execution_id=$EXECUTION_ID" >> "$GITHUB_OUTPUT"
-          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
+          echo "operator-mq-ci is in use: running on backend VMs"
+          BODY=$VM_BODY operator/.github/scripts/run_testing_flow.sh create
+          echo "where=backend VMs" >> "$GITHUB_OUTPUT"
 
       - name: Notify upgrade-extended started
         uses: ./operator/.github/actions/slack-ci-thread
@@ -468,70 +435,21 @@ jobs:
           channel: ${{ vars.SLACK_CHANNEL_ID }}
           thread-ts: ${{ needs.gate.outputs.slack_ts }}
           text: |-
-            :hourglass_flowing_sand: *upgrade-extended ${{ steps.create_execution.outputs.action }}*
+            :hourglass_flowing_sand: *upgrade-extended started* on ${{ steps.create_execution.outputs.where }}
             *<${{ vars.WEKA_TESTING_SERVICE_URL }}/execution/${{ steps.create_execution.outputs.execution_id }}|Execution Link>* | *<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|GitHub Actions Run>*
 
       - name: Wait for upgrade-extended execution
         id: run_test
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
-        run: |
-          SLEEP_SECONDS=60
-          MAX_POLLS=60
-          MAX_CONSECUTIVE_EMPTY=5
-          consecutive_empty=0
-          CURL_ERR=$(mktemp)
-          RESP_BODY=$(mktemp)
-          for ((i=1; i<=MAX_POLLS; i++)); do
-            # -S keeps the error message on transient failures; -w captures the HTTP code so an
-            # empty status leaves a clue (network drop vs bad gateway vs unexpected body).
-            HTTP_CODE=$(curl --retry 3 --retry-delay 5 --retry-connrefused -sS \
-              -o "$RESP_BODY" -w '%{http_code}' \
-              "${{ vars.WEKA_TESTING_SERVICE_URL }}/api/executions/$EXECUTION_ID" \
-              -H "Content-Type: application/json" 2>"$CURL_ERR")
-            CURL_RC=$?
-            # `// empty` so a missing/null .status yields "" instead of the string "null"
-            STATUS=$(jq -r '.status // empty' < "$RESP_BODY" 2>/dev/null)
-            echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [$i/$MAX_POLLS] Status: ${STATUS:-<unreachable>}"
-            if [[ "$STATUS" == "succeeded" ]]; then break; fi
-            # Empty status means the poll request failed (network blip) or returned no body,
-            # not that the test reached a bad state. Tolerate transient blips; only give up
-            # after several in a row in case the service is genuinely down.
-            if [[ -z "$STATUS" ]]; then
-              consecutive_empty=$((consecutive_empty + 1))
-              echo "::warning::could not read execution status (attempt $consecutive_empty/$MAX_CONSECUTIVE_EMPTY) - retrying"
-              echo "  curl exit=$CURL_RC http_code=${HTTP_CODE:-none}"
-              [[ -s "$CURL_ERR" ]] && echo "  curl error: $(cat "$CURL_ERR")"
-              [[ -s "$RESP_BODY" ]] && echo "  response body (truncated): $(head -c 300 "$RESP_BODY")"
-              if [[ $consecutive_empty -ge $MAX_CONSECUTIVE_EMPTY ]]; then
-                echo "::error::testing service unreachable for $MAX_CONSECUTIVE_EMPTY consecutive polls"
-                exit 1
-              fi
-            elif [[ "$STATUS" != "running" && "$STATUS" != "pending" ]]; then
-              echo "::error::upgrade-extended test failed with status: $STATUS"
-              exit 1
-            else
-              consecutive_empty=0
-            fi
-            if [[ $i -eq $MAX_POLLS ]]; then
-              echo "::error::upgrade-extended test timed out after $((MAX_POLLS * SLEEP_SECONDS / 60)) minutes"
-              exit 1
-            fi
-            sleep "$SLEEP_SECONDS"
-          done
+        run: operator/.github/scripts/run_testing_flow.sh wait
 
-      - name: Stop remote execution if this job was cancelled
-        # Cancelling the GitHub job (newer push, or a stack top cancelling a redundant lower-layer
-        # run) does not stop the execution on the testing service; stop it so the hardware is free.
-        if: cancelled()
+      - name: Stop remote execution if this job failed or was cancelled
+        # Cancelling or failing the GitHub job does not stop the execution on the testing service.
+        if: failure() || cancelled()
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
-        run: |
-          if [ -z "$EXECUTION_ID" ]; then echo "no execution to stop"; exit 0; fi
-          curl --fail --retry 3 --retry-delay 5 -sS -X POST \
-            "${{ vars.WEKA_TESTING_SERVICE_URL }}/api/executions/$EXECUTION_ID/stop" \
-            -H "Content-Type: application/json" \
-            && echo "stopped execution $EXECUTION_ID" || echo "::warning::could not stop execution $EXECUTION_ID"
+        run: operator/.github/scripts/run_testing_flow.sh stop
 
       - name: Report upgrade-extended result to the Slack thread
         if: always()
@@ -551,123 +469,65 @@ jobs:
           service-url: ${{ vars.WEKA_TESTING_SERVICE_URL }}
 
   clients_only_test:
-    needs: [gate, upgrade_extended_test]
+    # OpenShift clients join the WEKA cluster on operator-mq-ci, whichever run left it there: the
+    # testing service copies its secrets and join IPs, refuses (409) when that WekaCluster is not
+    # Ready, and holds operator-mq-ci while clients-only runs, so no upgrade starts under it.
+    # The clients' weka-image must be a release drivers.weka.io has drivers for.
+    needs: [gate, publish_operator]
     if: |
       needs.gate.result == 'success' &&
-      needs.gate.outputs.skip_test != 'true' &&
-      needs.upgrade_extended_test.result == 'success'
+      needs.gate.outputs.skip_test != 'true'
+    timeout-minutes: 300
+    env:
+      WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
+      LAB_KUBE_CONTEXTS: ocp_clients operator-mq-ci
+      # Covers a full upgrade-extended on operator-mq-ci, and stays under timeout-minutes.
+      CLIENTS_ONLY_WAIT_MINUTES: 150
+      CI_RUN_TAG: co-${{ github.run_id }}-${{ github.run_attempt }}
+      TEST_NAME: clients-only
+      OPERATOR_VERSION: ${{ needs.publish_operator.outputs.operator_version }}
+      OPERATOR_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_image_repo }}
+      OPERATOR_HELM_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_helm_image_repo }}
     runs-on: scalar-runners
     steps:
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app-token
-        with:
-          app-id: ${{ vars.SCALAR_WORKERS_APP_ID }}
-          private-key: ${{ secrets.SCALAR_WORKERS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
       - name: Checkout operator repository
-        # Before everything else: the `always()` Slack step at the end of the job runs a local
-        # action out of this checkout, and has to report failures that happen this early too.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: operator
-          token: ${{ steps.app-token.outputs.token }}
-
-      - name: Validate required variables
-        run: |
-          if [ -z "${{ vars.CI_OPERATOR_REPO }}" ]; then
-            echo "::error::CI_OPERATOR_REPO repository variable is not set"
-            exit 1
-          fi
-          if [ -z "${{ vars.CI_HELM_REPO }}" ]; then
-            echo "::error::CI_HELM_REPO repository variable is not set"
-            exit 1
-          fi
-          if [ -z "${{ vars.WEKA_TESTING_SERVICE_URL }}" ]; then
-            echo "::error::WEKA_TESTING_SERVICE_URL repository variable is not set."
-            exit 1
-          fi
-
-      - name: Wait for the lab to be free
-        env:
-          WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
-        run: operator/.github/scripts/wait_for_lab.sh
-
-      - name: Pre clients-only (copy secrets + get join IPs)
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        env:
-          SOURCE_KUBECONFIG: ${{ secrets.UPGRADE_TEST_KUBECONFIG }}
-          OCP_KUBECONFIG: ${{ secrets.OCP_CLUSTER_KUBECONFIG }}
-        with:
-          version: "0.21.8"
-          workdir: operator/.dagger/src
-          module: operator_flows
-          args: >-
-            pre-clients-only
-            --source-kubeconfig="env://SOURCE_KUBECONFIG"
-            --target-kubeconfig="env://OCP_KUBECONFIG"
-            --cache-buster="${{ github.run_id }}-${{ github.run_attempt }}"
-            --output ${{ github.workspace }}/join-ips
+          sparse-checkout: .github
 
       - name: Create clients-only execution
-        # Always from scratch: clients-only is short, and continuing it would have to track the
-        # backend it joined across other PRs' runs.
+        # Both contexts run one execution at a time across all PRs: wait until both are free, and
+        # wait again if another run took one between the check and the POST (409 CONTEXT_IN_USE),
+        # for at most CLIENTS_ONLY_WAIT_MINUTES in all.
         id: create_execution
         run: |
-          OPERATOR_VERSION=$(echo "${{ needs.upgrade_extended_test.outputs.operator_image }}" | sed 's/.*://')
-          OPERATOR_IMAGE_REPO=$(echo "${{ needs.upgrade_extended_test.outputs.operator_image }}" | sed 's/:.*//')
-          OPERATOR_HELM_IMAGE_REPO=$(echo "${{ needs.upgrade_extended_test.outputs.operator_helm_image }}" | sed 's/:.*//')
-          JOIN_IPS_JSON=$(tr ',' '\n' < "${{ github.workspace }}/join-ips" | jq -R . | jq -cs 'map(select(length > 0))')
-          if [[ "$JOIN_IPS_JSON" == "[]" ]]; then
-            echo "::error::pre-clients-only returned no join IPs"
-            exit 1
-          fi
-
           BODY=$(jq -n \
-            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }}" \
-            --arg operator_version "$OPERATOR_VERSION" \
-            --arg operator_image_repo "$OPERATOR_IMAGE_REPO" \
-            --arg operator_helm_image_repo "$OPERATOR_HELM_IMAGE_REPO" \
+            --arg comment "PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.html_url }} [$CI_RUN_TAG]" \
             --arg weka_image "${{ env.NEW_WEKA_VERSION }}" \
-            --argjson join_ips "$JOIN_IPS_JSON" \
             '{
               "flowName": "clients-only",
               "kubeContext": "ocp_clients",
               "comment": $comment,
               "config": {
                 "flowName": "clients-only",
-                "operator-version": $operator_version,
-                "operator-image": $operator_image_repo,
-                "operator-helm-image": $operator_helm_image_repo,
+                "backend-context": "operator-mq-ci",
+                "operator-version": $ENV.OPERATOR_VERSION,
+                "operator-image": $ENV.OPERATOR_IMAGE_REPO,
+                "operator-helm-image": $ENV.OPERATOR_HELM_IMAGE_REPO,
                 "weka-image": $weka_image,
-                "namespace": "test-upgrade-extended",
-                "join-ips": $join_ips,
-                "weka-secret-ref": "weka-client-upgrade-extended",
-                "csi-secret-name": "weka-csi-upgrade-extended",
                 "pre-clean-env": true,
                 "is-openshift": true
               }
             }')
-
-          HTTP_RESPONSE=$(curl --retry 3 --retry-delay 5 --retry-connrefused -sS \
-            -w "\n%{http_code}" \
-            -X POST "${{ vars.WEKA_TESTING_SERVICE_URL }}/api/executions" \
-            -H "Content-Type: application/json" \
-            -d "$BODY")
-          HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -n1)
-          RESPONSE=$(echo "$HTTP_RESPONSE" | sed '$d')
-          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
-            echo "::error::testing service POST /api/executions returned HTTP $HTTP_CODE. Response: $RESPONSE"
-            exit 1
-          fi
-          EXECUTION_ID=$(echo "$RESPONSE" | jq -r '.execution_id // empty')
-          if [ -z "$EXECUTION_ID" ]; then
-            echo "::error::testing service did not return execution_id. Response: $RESPONSE"
-            exit 1
-          fi
-          echo "::notice::Execution: ${{ vars.WEKA_TESTING_SERVICE_URL }}/execution/$EXECUTION_ID"
-          echo "execution_id=$EXECUTION_ID" >> "$GITHUB_OUTPUT"
-          echo "action=started" >> "$GITHUB_OUTPUT"
+          export BODY
+          deadline=$((SECONDS + CLIENTS_ONLY_WAIT_MINUTES * 60))
+          while true; do
+            WAIT_MINUTES=$(( (deadline - SECONDS + 59) / 60 )) operator/.github/scripts/wait_for_lab.sh
+            if out=$(operator/.github/scripts/run_testing_flow.sh create 2>&1); then echo "$out"; break; fi
+            grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
+            echo "taken by another run meanwhile (409 CONTEXT_IN_USE), waiting again"
+          done
 
       - name: Notify clients-only started
         uses: ./operator/.github/actions/slack-ci-thread
@@ -677,70 +537,21 @@ jobs:
           channel: ${{ vars.SLACK_CHANNEL_ID }}
           thread-ts: ${{ needs.gate.outputs.slack_ts }}
           text: |-
-            :hourglass_flowing_sand: *clients-only ${{ steps.create_execution.outputs.action }}*
+            :hourglass_flowing_sand: *clients-only started*
             *<${{ vars.WEKA_TESTING_SERVICE_URL }}/execution/${{ steps.create_execution.outputs.execution_id }}|Execution Link>* | *<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|GitHub Actions Run>*
 
       - name: Wait for clients-only execution
         id: run_test
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
-        run: |
-          SLEEP_SECONDS=60
-          MAX_POLLS=60
-          MAX_CONSECUTIVE_EMPTY=5
-          consecutive_empty=0
-          CURL_ERR=$(mktemp)
-          RESP_BODY=$(mktemp)
-          for ((i=1; i<=MAX_POLLS; i++)); do
-            # -S keeps the error message on transient failures; -w captures the HTTP code so an
-            # empty status leaves a clue (network drop vs bad gateway vs unexpected body).
-            HTTP_CODE=$(curl --retry 3 --retry-delay 5 --retry-connrefused -sS \
-              -o "$RESP_BODY" -w '%{http_code}' \
-              "${{ vars.WEKA_TESTING_SERVICE_URL }}/api/executions/$EXECUTION_ID" \
-              -H "Content-Type: application/json" 2>"$CURL_ERR")
-            CURL_RC=$?
-            # `// empty` so a missing/null .status yields "" instead of the string "null"
-            STATUS=$(jq -r '.status // empty' < "$RESP_BODY" 2>/dev/null)
-            echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [$i/$MAX_POLLS] Status: ${STATUS:-<unreachable>}"
-            if [[ "$STATUS" == "succeeded" ]]; then break; fi
-            # Empty status means the poll request failed (network blip) or returned no body,
-            # not that the test reached a bad state. Tolerate transient blips; only give up
-            # after several in a row in case the service is genuinely down.
-            if [[ -z "$STATUS" ]]; then
-              consecutive_empty=$((consecutive_empty + 1))
-              echo "::warning::could not read execution status (attempt $consecutive_empty/$MAX_CONSECUTIVE_EMPTY) - retrying"
-              echo "  curl exit=$CURL_RC http_code=${HTTP_CODE:-none}"
-              [[ -s "$CURL_ERR" ]] && echo "  curl error: $(cat "$CURL_ERR")"
-              [[ -s "$RESP_BODY" ]] && echo "  response body (truncated): $(head -c 300 "$RESP_BODY")"
-              if [[ $consecutive_empty -ge $MAX_CONSECUTIVE_EMPTY ]]; then
-                echo "::error::testing service unreachable for $MAX_CONSECUTIVE_EMPTY consecutive polls"
-                exit 1
-              fi
-            elif [[ "$STATUS" != "running" && "$STATUS" != "pending" ]]; then
-              echo "::error::clients-only test failed with status: $STATUS"
-              exit 1
-            else
-              consecutive_empty=0
-            fi
-            if [[ $i -eq $MAX_POLLS ]]; then
-              echo "::error::clients-only test timed out after $((MAX_POLLS * SLEEP_SECONDS / 60)) minutes"
-              exit 1
-            fi
-            sleep "$SLEEP_SECONDS"
-          done
+          TEST_NAME: clients-only
+        run: operator/.github/scripts/run_testing_flow.sh wait
 
-      - name: Stop remote execution if this job was cancelled
-        # Cancelling the GitHub job (newer push, or a stack top cancelling a redundant lower-layer
-        # run) does not stop the execution on the testing service; stop it so the hardware is free.
-        if: cancelled()
+      - name: Stop the clients-only execution if this job failed or was cancelled
+        if: failure() || cancelled()
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
-        run: |
-          if [ -z "$EXECUTION_ID" ]; then echo "no execution to stop"; exit 0; fi
-          curl --fail --retry 3 --retry-delay 5 -sS -X POST \
-            "${{ vars.WEKA_TESTING_SERVICE_URL }}/api/executions/$EXECUTION_ID/stop" \
-            -H "Content-Type: application/json" \
-            && echo "stopped execution $EXECUTION_ID" || echo "::warning::could not stop execution $EXECUTION_ID"
+        run: operator/.github/scripts/run_testing_flow.sh stop
 
       - name: Report clients-only result to the Slack thread
         if: always()
@@ -820,7 +631,7 @@ jobs:
           post "$HEAD_SHA"
 
       - name: Remove run_ci_gate
-        # One-shot trigger: the next run on this commit continues instead of starting over.
+        # One-shot trigger.
         # Removed with GITHUB_TOKEN, which triggers no new workflow run.
         if: always() && contains(github.event.pull_request.labels.*.name, 'run_ci_gate')
         run: |

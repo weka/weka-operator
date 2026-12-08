@@ -14,7 +14,7 @@ permissions:
   contents: read
   pull-requests: read
   checks: read    # the published operator build is found through job annotations
-  actions: read   # find_previous_execution.sh lists workflow runs
+  actions: read   # find_published_operator.sh lists workflow runs
 
 # Re-pushing a PR cancels its stale run. A label event for any other label parks itself in its own
 # group: an unrelated label must not cancel a running test.
@@ -167,9 +167,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           JOB: drive_sharing_test
-          FRESH: "true"
           WORKFLOW: drive_sharing.yaml
-        run: operator/.github/scripts/find_previous_execution.sh
+        run: operator/.github/scripts/find_published_operator.sh
 
       - name: Publish Operator
         if: steps.prev.outputs.operator_image == ''
