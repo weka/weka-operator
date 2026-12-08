@@ -139,6 +139,11 @@ spec:
                             - None
                             - ReadWriteOnceWithFSType
                             type: string
+                          installationEnabled:
+                            description: |-
+                              InstallationEnabled controls whether the operator installs CSI for WekaClients. When unset, the operator's
+                              CSI_INSTALLATION_ENABLED setting applies.
+                            type: boolean
                           manageNfsPermissions:
                             description: |-
                               ManageNfsPermissions applies to WekaClients with useNfs only. When true, the CSI plugin creates

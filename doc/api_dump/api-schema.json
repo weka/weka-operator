@@ -952,6 +952,14 @@
       "description": "CsiSpec groups settings of the embedded CSI deployment",
       "fields": [
         {
+          "name": "InstallationEnabled",
+          "jsonName": "installationEnabled",
+          "type": "bool",
+          "description": "InstallationEnabled controls whether the operator installs CSI for WekaClients. When unset, the operator's\nCSI_INSTALLATION_ENABLED setting applies.",
+          "optional": true,
+          "pointer": true
+        },
+        {
           "name": "MetricsEnabled",
           "jsonName": "metricsEnabled",
           "type": "bool",
