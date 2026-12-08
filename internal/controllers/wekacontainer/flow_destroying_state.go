@@ -7,8 +7,6 @@ import (
 	"github.com/weka/go-steps-engine/lifecycle"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	"github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1/condition"
-
-	"github.com/weka/weka-operator/internal/config"
 )
 
 // DestroyingStateFlow returns the steps for a container in the destroying state
@@ -33,7 +31,7 @@ func DestroyingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 				func() bool {
 					return r.wekaClient != nil && r.wekaClient.Spec.TargetCluster.Name != ""
 				},
-				lifecycle.BoolValue(config.Config.Csi.Enabled),
+				csiEnabled,
 			},
 		},
 		// Re-assert the csi-node claim on the way out too, not just while serving. A container that

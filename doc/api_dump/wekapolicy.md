@@ -263,6 +263,7 @@
 
 | JSON Field | Type | Description |
 |------------|------|-------------|
+| installationEnabled | *bool | InstallationEnabled controls whether the operator installs CSI for WekaClients. When unset, the operator's<br>CSI_INSTALLATION_ENABLED setting applies. |
 | metricsEnabled | *bool | MetricsEnabled controls the Prometheus metrics endpoints of the CSI controller, the CSI node<br>plugin and the controller sidecars. Enabled by default. |
 | fsGroupPolicy | *string | FsGroupPolicy sets fsGroupPolicy on the CSIDriver object, which decides whether Kubernetes<br>reapplies a pod's fsGroup to the volume. Default value is File. |
 | manageNfsPermissions | *bool | ManageNfsPermissions applies to WekaClients with useNfs only. When true, the CSI plugin creates<br>and removes NFS client groups, rules and permissions (exports) on the WEKA cluster itself.<br>When false (default), the WEKA cluster admin must configure them. |
