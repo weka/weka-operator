@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -50,6 +51,8 @@ type PodRotationSettings struct {
 // spec.csiConfig.advanced.skipGarbageCollection, and duplicating it here would mean two sources
 // for one behaviour.
 type CsiSettings struct {
+	// InstallationEnabled falls back to the operator's CSI_INSTALLATION_ENABLED when the policy leaves it unset.
+	InstallationEnabled bool
 	// MetricsEnabled turns the Prometheus endpoints of the controller, the node plugin and the
 	// controller sidecars on or off, along with the ports they bind.
 	MetricsEnabled bool
@@ -131,6 +134,7 @@ func DefaultConfigurationSettings() ConfigurationSettings {
 			ForceBuilderCli: false,
 		},
 		Csi: CsiSettings{
+			InstallationEnabled:      config.Config.Csi.Enabled,
 			MetricsEnabled:           true,
 			FsGroupPolicy:            storagev1.FileFSGroupPolicy,
 			ManageNfsPermissions:     false,
@@ -211,6 +215,9 @@ func SettingsFromPayload(payload *weka.ConfigurationPayload) ConfigurationSettin
 	}
 
 	if payload.Csi != nil {
+		if payload.Csi.InstallationEnabled != nil {
+			resolved.Csi.InstallationEnabled = *payload.Csi.InstallationEnabled
+		}
 		if payload.Csi.MetricsEnabled != nil {
 			resolved.Csi.MetricsEnabled = *payload.Csi.MetricsEnabled
 		}

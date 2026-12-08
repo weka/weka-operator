@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	globalconfig "github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/internal/services"
 )
 
 // clusterSkipDefaultFs warns when spec.overrides.skipDefaultFilesystemCreation is set while
@@ -25,7 +26,7 @@ func (clusterSkipDefaultFs) ID() string {
 	return "cluster_skip_default_fs"
 }
 
-func (clusterSkipDefaultFs) Validate(_ context.Context, _ client.Client, obj runtime.Object) field.ErrorList {
+func (clusterSkipDefaultFs) Validate(ctx context.Context, _ client.Client, obj runtime.Object) field.ErrorList {
 	cluster, ok := obj.(*wekav1alpha1.WekaCluster)
 	if !ok {
 		return nil
@@ -51,7 +52,7 @@ func (clusterSkipDefaultFs) Validate(_ context.Context, _ client.Client, obj run
 
 	// CSI is deployed per WekaClient, so this depends on operator config rather
 	// than on the WekaCluster spec.
-	if globalconfig.Config.Csi.Enabled && !globalconfig.Config.Csi.StorageClassCreationDisabled {
+	if services.GetSettings(ctx).Csi.InstallationEnabled && !globalconfig.Config.Csi.StorageClassCreationDisabled {
 		errs = append(errs, field.Invalid(path, true,
 			"the operator creates CSI storage classes pointing at the `default` filesystem, which it "+
 				"will not create. Volume provisioning through them fails unless you provision "+

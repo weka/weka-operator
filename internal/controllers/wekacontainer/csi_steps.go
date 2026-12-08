@@ -12,7 +12,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/operations/csi"
@@ -20,8 +19,13 @@ import (
 	"github.com/weka/weka-operator/pkg/util"
 )
 
+// csiEnabled is read when a predicate runs, not when the step list is built, so that building it never waits for the settings.
+func csiEnabled() bool {
+	return services.GetSettings(context.Background()).Csi.InstallationEnabled
+}
+
 func (r *containerReconcilerLoop) WekaContainerManagesCsi() bool {
-	return r.container.IsClientContainer() && config.Config.Csi.Enabled
+	return r.container.IsClientContainer() && csiEnabled()
 }
 
 func CsiSteps(r *containerReconcilerLoop) []lifecycle.Step {

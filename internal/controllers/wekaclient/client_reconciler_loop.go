@@ -81,13 +81,17 @@ type clientReconcilerLoop struct {
 	csiDeploymentOwnedByDifferentClient bool
 }
 
-func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) lifecycle.StepsEngine {
+func ClientReconcileSteps(ctx context.Context, r *ClientController, wekaClient *weka.WekaClient) lifecycle.StepsEngine {
 	loop := NewClientReconcileLoop(r)
 	loop.wekaClient = wekaClient
 	// Partitioned once here so the engine's Throttler and loop.RecordEventThrottled's ShouldRun/SetNow calls
 	// share one partition; NewClientReconcileLoop cannot do this itself since it runs before wekaClient (and
 	// so its UID) is known.
 	loop.ThrottlingMap = r.ThrottlingMap.WithPartition("client/" + string(loop.wekaClient.GetUID()))
+
+	// Read once so every predicate of this step list agrees even if the settings change mid-pass.
+	csiEnabled := services.GetSettings(ctx).Csi.InstallationEnabled
+	managesCsi := func() bool { return csiEnabled && !loop.csiDeploymentOwnedByDifferentClient }
 
 	k8sObject := &lifecycle.K8sObject{
 		Client:     loop.Client,
@@ -115,13 +119,13 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 						emptyRef := weka.ObjectReference{}
 						return wekaClient.Spec.TargetCluster != emptyRef && wekaClient.Spec.TargetCluster.Name != ""
 					},
-					lifecycle.BoolValue(config.Config.Csi.Enabled),
+					lifecycle.BoolValue(csiEnabled),
 				},
 			},
 			&lifecycle.SimpleStep{
 				Run: loop.CheckExistingCsiControllerOwner,
 				Predicates: lifecycle.Predicates{
-					lifecycle.BoolValue(config.Config.Csi.Enabled),
+					lifecycle.BoolValue(csiEnabled),
 				},
 			},
 			// NOTE: both tolerations mismatch and node selector mismatch deletion
@@ -200,7 +204,7 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 				SkipStepStateCheck: true,
 				Run:                loop.DeployCsiPlugin,
 				Predicates: lifecycle.Predicates{
-					loop.clientManagesCsiDeployment,
+					managesCsi,
 				},
 				ContinueOnError: true,
 			},
@@ -214,7 +218,7 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 				Run: loop.UpdateCsiController,
 				Predicates: lifecycle.Predicates{
 					lifecycle.IsTrueCondition(condition.CondCsiDeployed, &wekaClient.Status.Conditions),
-					loop.clientManagesCsiDeployment,
+					managesCsi,
 					func() bool {
 						return wekaClient.Spec.CsiConfig == nil || !wekaClient.Spec.CsiConfig.DisableControllerCreation
 					},
@@ -226,7 +230,7 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 				SkipStepStateCheck: true,
 				Run:                loop.DeployCsiNodeDaemonSetForClient,
 				Predicates: lifecycle.Predicates{
-					lifecycle.BoolValue(config.Config.Csi.Enabled),
+					lifecycle.BoolValue(csiEnabled),
 				},
 				ContinueOnError: true,
 			},
@@ -244,7 +248,7 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 				// as success.
 				Run: loop.UndeployCsiNodeDaemonSetForClient,
 				Predicates: lifecycle.Predicates{
-					lifecycle.BoolValue(!config.Config.Csi.Enabled),
+					lifecycle.BoolValue(!csiEnabled),
 					lifecycle.IsTrueCondition(condition.CondCsiNodeDaemonSetDeployed, &wekaClient.Status.Conditions),
 				},
 				ContinueOnError: true,
@@ -253,7 +257,7 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 				Run: loop.UpdateCsiNodeDaemonSet,
 				Predicates: lifecycle.Predicates{
 					lifecycle.IsTrueCondition(condition.CondCsiNodeDaemonSetDeployed, &wekaClient.Status.Conditions),
-					lifecycle.BoolValue(config.Config.Csi.Enabled),
+					lifecycle.BoolValue(csiEnabled),
 				},
 				ContinueOnError: true,
 			},
@@ -272,8 +276,8 @@ func ClientReconcileSteps(r *ClientController, wekaClient *weka.WekaClient) life
 	}
 }
 
-func (c *clientReconcilerLoop) clientManagesCsiDeployment() bool {
-	return config.Config.Csi.Enabled && !c.csiDeploymentOwnedByDifferentClient
+func (c *clientReconcilerLoop) clientManagesCsiDeployment(ctx context.Context) bool {
+	return services.GetSettings(ctx).Csi.InstallationEnabled && !c.csiDeploymentOwnedByDifferentClient
 }
 
 func (c *clientReconcilerLoop) HandleDeletion(ctx context.Context) error {
@@ -375,7 +379,7 @@ func (c *clientReconcilerLoop) finalizeClient(ctx context.Context) error {
 	}
 
 	// Undeploy shared CSI components only if this client manages them
-	if c.clientManagesCsiDeployment() {
+	if c.clientManagesCsiDeployment(ctx) {
 		err = c.UndeployCsiPlugin(ctx)
 		if err != nil {
 			return errors.Wrap(err, "failed to undeploy CSI plugin")
@@ -1409,7 +1413,7 @@ func (c *clientReconcilerLoop) FetchTargetCluster(ctx context.Context) error {
 }
 
 func (c *clientReconcilerLoop) CheckCsiConfigChanged(ctx context.Context) error {
-	if !config.Config.Csi.Enabled {
+	if !services.GetSettings(ctx).Csi.InstallationEnabled {
 		// if we are here, installation was switched off; tear down the shared
 		// CSI node daemonset and plugin. This step only runs for managing
 		// clients (gated on CondCsiDeployed), so it owns the shared resources;
