@@ -66,7 +66,7 @@ func kindRank(kind string) int {
 
 // Render renders every manifest file of the component and returns the objects in install order, leaving out objects
 // whose kind is not available.
-func Render(c Component, d TemplateData, available func(schema.GroupVersionKind) bool) (RenderResult, error) {
+func Render(c Component, d *TemplateData, available func(schema.GroupVersionKind) bool) (RenderResult, error) {
 	var res RenderResult
 	files, err := fs.Glob(c.Manifests, "*.yaml")
 	if err != nil {
@@ -91,7 +91,7 @@ func Render(c Component, d TemplateData, available func(schema.GroupVersionKind)
 	return res, nil
 }
 
-func renderFile(c Component, file string, d TemplateData) ([]*unstructured.Unstructured, error) {
+func renderFile(c Component, file string, d *TemplateData) ([]*unstructured.Unstructured, error) {
 	raw, err := fs.ReadFile(c.Manifests, file)
 	if err != nil {
 		return nil, err

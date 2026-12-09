@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -132,7 +133,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if policy != nil {
 		settings = services.SettingsFromPayload(policy.Spec.Payload.Configuration)
 	}
-	data := TemplateData{Namespace: namespace, Settings: settings}
+	data := &TemplateData{Namespace: namespace, Settings: settings}
 
 	statuses, desired := r.applyComponents(ctx, policy, data)
 	ready := map[string]bool{}
@@ -159,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	return reconcile.Result{RequeueAfter: resyncPeriod}, nil
 }
 
-func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data TemplateData) ([]v1alpha1.ComponentStatus, map[objectKey]struct{}) {
+func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data *TemplateData) ([]v1alpha1.ComponentStatus, map[objectKey]struct{}) {
 	statuses := make([]v1alpha1.ComponentStatus, 0, len(r.components))
 	desired := map[objectKey]struct{}{}
 	byName := map[string]v1alpha1.ComponentStatus{}
@@ -197,7 +198,7 @@ func unsatisfiedDependency(c Component, statuses map[string]v1alpha1.ComponentSt
 
 // applyComponent applies every object it can; failed objects are joined into an Error status so the next resync
 // converges regardless of order.
-func (r *Reconciler) applyComponent(ctx context.Context, c Component, data TemplateData,
+func (r *Reconciler) applyComponent(ctx context.Context, c Component, data *TemplateData,
 	previous v1alpha1.ComponentStatus, status *v1alpha1.ComponentStatus, desired map[objectKey]struct{}) {
 	rendered, err := Render(c, data, r.isServed)
 	if err != nil {
@@ -209,7 +210,7 @@ func (r *Reconciler) applyComponent(ctx context.Context, c Component, data Templ
 	for _, obj := range rendered.Objects {
 		decorate(obj, c.Name)
 		desired[keyOf(obj)] = struct{}{}
-		if err := r.client.Patch(ctx, obj, client.Apply, client.FieldOwner(fieldManagerPf+c.Name), client.ForceOwnership); err != nil {
+		if err := r.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(fieldManagerPf+c.Name), client.ForceOwnership); err != nil {
 			errs = append(errs, fmt.Errorf("apply %s %s: %w", obj.GetKind(), obj.GetName(), err))
 		}
 	}
@@ -262,7 +263,7 @@ func (r *Reconciler) prune(ctx context.Context, desired map[objectKey]struct{}, 
 			if _, ok := desired[keyOf(obj)]; ok || unsafeToPrune[obj.GetLabels()[LabelComponent]] {
 				continue
 			}
-			if err := r.client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			if err := r.client.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
 				errs = append(errs, fmt.Errorf("delete %s %s: %w", gvk.Kind, obj.GetName(), err))
 			}
 		}

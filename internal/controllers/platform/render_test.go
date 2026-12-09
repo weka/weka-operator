@@ -13,10 +13,10 @@ import (
 	"github.com/weka/weka-operator/internal/services"
 )
 
-func testValues() TemplateData {
+func testValues() *TemplateData {
 	var settings services.ConfigurationSettings
 	settings.Csi.InstallationEnabled = true
-	return TemplateData{Namespace: "weka-test", Settings: settings}
+	return &TemplateData{Namespace: "weka-test", Settings: settings}
 }
 
 func allAvailable(schema.GroupVersionKind) bool { return true }
@@ -123,7 +123,7 @@ func TestSortComponents(t *testing.T) {
 
 func TestRenderAppliesRolesBeforeTheirBindings(t *testing.T) {
 	for _, c := range Components() {
-		res, err := Render(c, TemplateData{Namespace: "ns"}, allAvailable)
+		res, err := Render(c, &TemplateData{Namespace: "ns"}, allAvailable)
 		if err != nil {
 			t.Fatalf("render %s: %v", c.Name, err)
 		}

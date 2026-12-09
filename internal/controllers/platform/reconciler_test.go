@@ -52,31 +52,12 @@ func newTestReconciler(t *testing.T, withSCC bool, objs ...client.Object) (*Reco
 	}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
-		WithStatusSubresource(&v1alpha1.WekaPolicy{}).WithObjects(objs...).
-		WithInterceptorFuncs(interceptor.Funcs{Patch: applyAsCreateOrUpdate}).Build()
+		WithStatusSubresource(&v1alpha1.WekaPolicy{}).WithObjects(objs...).Build()
 	r, err := NewReconciler(c, mapper, Components(), &gateState{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, c
-}
-
-// applyAsCreateOrUpdate stands in for server-side apply, which the fake client cannot run on unstructured objects.
-func applyAsCreateOrUpdate(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if patch.Type() != types.ApplyPatchType {
-		return c.Patch(ctx, obj, patch, opts...)
-	}
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
-	err := c.Get(ctx, client.ObjectKeyFromObject(obj), existing)
-	if apierrors.IsNotFound(err) {
-		return c.Create(ctx, obj)
-	}
-	if err != nil {
-		return err
-	}
-	obj.SetResourceVersion(existing.GetResourceVersion())
-	return c.Update(ctx, obj)
 }
 
 func policy(installationEnabled *bool) *v1alpha1.WekaPolicy {
@@ -234,11 +215,11 @@ func TestReconcileContinuesPastFailedObjectAndKeepsItsObjects(t *testing.T) {
 	reconcileSingleton(t, r)
 
 	failing := true
-	r.client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-		if failing && obj.GetName() == "csi-wekafs-node-sa" && patch.Type() == types.ApplyPatchType {
+	r.client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if named, ok := obj.(interface{ GetName() string }); ok && failing && named.GetName() == "csi-wekafs-node-sa" {
 			return errors.New("boom")
 		}
-		return applyAsCreateOrUpdate(ctx, cl, obj, patch, opts...)
+		return cl.Apply(ctx, obj, opts...)
 	}})
 	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: singletonName}}); err == nil {
 		t.Fatal("want error from the failed object")
