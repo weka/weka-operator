@@ -160,9 +160,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	return reconcile.Result{RequeueAfter: resyncPeriod}, nil
 }
 
-func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data *TemplateData) ([]v1alpha1.ComponentStatus, map[objectKey]struct{}) {
-	statuses := make([]v1alpha1.ComponentStatus, 0, len(r.components))
-	desired := map[objectKey]struct{}{}
+func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data *TemplateData) (statuses []v1alpha1.ComponentStatus, desired map[objectKey]struct{}) {
+	statuses = make([]v1alpha1.ComponentStatus, 0, len(r.components))
+	desired = map[objectKey]struct{}{}
 	byName := map[string]v1alpha1.ComponentStatus{}
 	previous := map[string]v1alpha1.ComponentStatus{}
 	if policy != nil && policy.Status.TypedStatus != nil {
