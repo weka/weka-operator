@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/pkg/util"
 )
 
 // CRReporter periodically collects all Weka CRs cluster-wide and POSTs a full
@@ -167,14 +168,25 @@ func (r *CRReporter) buildSnapshot(ctx context.Context) ([]byte, error) {
 		}
 	}
 
-	// --- Operator Deployment ---
-	deployments, err := collectDeployment(ctx, r.client, r.namespace)
+	// --- Operator Deployments ---
+	// A missing operator Deployment means a misconfigured install, which is when
+	// Weka Home needs the rest of the snapshot most. Any other error aborts the
+	// cycle: Weka Home marks objects absent from a snapshot as deleted.
+	operator, err := util.GetOperatorDeployment(ctx, r.client)
 	if err != nil {
-		r.log.Error(err, "Failed to collect operator Deployment — aborting cycle")
+		if !missingOperatorDeployment(err) {
+			r.log.Error(err, "Failed to get operator Deployment — aborting cycle")
+			return nil, err
+		}
+		r.log.Error(err, "Operator Deployment is missing — reporting without it")
+	}
+	deployments, err := collectDeployments(ctx, r.client, r.namespace, operator)
+	if err != nil {
+		r.log.Error(err, "Failed to collect operator Deployments — aborting cycle")
 		return nil, err
 	}
 	if err = appendNDJSON(&buf, "Deployment", deployments, evIdx); err != nil {
-		r.log.Error(err, "Failed to serialize operator Deployment — aborting cycle")
+		r.log.Error(err, "Failed to serialize operator Deployments — aborting cycle")
 		return nil, err
 	}
 	totalObjects += len(deployments)
@@ -192,7 +204,7 @@ func (r *CRReporter) buildSnapshot(ctx context.Context) ([]byte, error) {
 	totalObjects += len(daemonsets)
 
 	// --- Operator-owned Pods ---
-	pods, err := collectPods(ctx, r.client)
+	pods, err := collectPods(ctx, r.client, operator)
 	if err != nil {
 		r.log.Error(err, "Failed to collect operator Pods — aborting cycle")
 		return nil, err
