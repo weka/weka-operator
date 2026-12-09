@@ -1792,6 +1792,37 @@ spec:
                 description: TypedPolicyStatus holds status fields specific to a policy
                   type
                 properties:
+                  components:
+                    description: Components is the state of the platform components
+                      the operator applies; set on the configuration policy.
+                    items:
+                      description: ComponentStatus is the observed state of one platform
+                        component.
+                      properties:
+                        lastAppliedTime:
+                          format: date-time
+                          type: string
+                        message:
+                          type: string
+                        name:
+                          type: string
+                        objects:
+                          description: Objects is the number of objects the component
+                            currently applies.
+                          type: integer
+                        phase:
+                          enum:
+                          - Applied
+                          - Disabled
+                          - Skipped
+                          - Error
+                          type: string
+                      required:
+                      - name
+                      - objects
+                      - phase
+                      type: object
+                    type: array
                   distService:
                     description: DistServiceStatus holds the status for the enable-local-drivers-distribution
                       policy

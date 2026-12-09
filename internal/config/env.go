@@ -381,6 +381,7 @@ var Config struct {
 	RemoveFailedDrivesFromWeka       bool
 	AllowMultipleProtocolsPerNode    bool
 	NetnsEnabled                     bool
+	ManagePlatformResources          bool
 	ManagementProxyHostNetwork       bool
 	ManagementProxyIngressBaseDomain string
 	ManagementProxyIngressClass      string
@@ -704,6 +705,7 @@ func ConfigureEnv(ctx context.Context) {
 	Config.NodeAgentDevicePlugin.KubeletPath = strings.TrimRight(getEnvOrDefault("NODE_AGENT_KUBELET_PATH", "/var/lib/kubelet"), "/")
 
 	Config.NetnsEnabled = getBoolEnvOrDefault("NETNS_ENABLED", true)
+	Config.ManagePlatformResources = getBoolEnvOrDefault("WEKA_MANAGE_PLATFORM_RESOURCES", false)
 
 	// CSI configuration
 	Config.Csi.Enabled = getBoolEnvOrDefault("CSI_INSTALLATION_ENABLED", true)

@@ -472,36 +472,37 @@ func (s *settingsService) markUnresolved(cause error) {
 	}
 }
 
-// ResolveConfigurationSettings reads the configuration WekaPolicy from the operator's own
-// namespace. These are install-wide settings, so a policy in a tenant namespace must not shadow
-// them.
-//
-// An error means no single valid configuration could be derived and nothing should be served.
-// Finding no configuration policy at all is not an error: nobody asked for anything, so the
-// built-in defaults are the answer.
-func ResolveConfigurationSettings(ctx context.Context, c client.Reader) (ConfigurationSettings, error) {
-	ctx, logger := instrumentation.CreateLogSpan(ctx, "ResolveConfigurationSettings")
+// IsOperatorConfigurationPolicy reports whether obj is a configuration WekaPolicy in the operator's own namespace.
+func IsOperatorConfigurationPolicy(obj client.Object) bool {
+	policy, ok := obj.(*weka.WekaPolicy)
+	return ok && policy.IsConfiguration() && policy.Namespace == config.Config.OperatorPodNamespace
+}
+
+// FindConfigurationPolicy returns the configuration WekaPolicy of the operator's own namespace, or nil when there
+// is none. These are install-wide settings, so a policy in a tenant namespace must not shadow them. An error means
+// no single valid configuration policy exists: more than one, or one whose type cannot be resolved.
+func FindConfigurationPolicy(ctx context.Context, c client.Reader) (*weka.WekaPolicy, error) {
+	ctx, logger := instrumentation.CreateLogSpan(ctx, "FindConfigurationPolicy")
 	defer logger.End()
 
 	namespace, err := util.GetPodNamespace()
 	if err != nil {
 		logger.Error(err, "Cannot resolve the operator namespace, configuration is unavailable")
-		return ConfigurationSettings{}, err
+		return nil, err
 	}
 
 	policyList := &weka.WekaPolicyList{}
 	if err := c.List(ctx, policyList, &client.ListOptions{Namespace: namespace}); err != nil {
 		logger.Error(err, "Failed to list WekaPolicies, configuration is unavailable", "namespace", namespace)
-		return ConfigurationSettings{}, err
+		return nil, err
 	}
 
-	var matches []*weka.ConfigurationPayload
+	var matches []*weka.WekaPolicy
 	var names []string
 	for i := range policyList.Items {
 		policy := &policyList.Items[i]
-		if policy.Spec.Payload.Configuration == nil {
-			// not a configuration policy; a malformed policy of some other kind is that
-			// controller's problem, not ours
+		if !policy.IsConfiguration() {
+			// a malformed policy of some other kind is that controller's problem, not ours
 			continue
 		}
 
@@ -510,22 +511,38 @@ func ResolveConfigurationSettings(ctx context.Context, c client.Reader) (Configu
 		if _, _, typeErr := policy.GetType(); typeErr != nil {
 			logger.Error(typeErr, "Configuration WekaPolicy is not usable, configuration is unavailable",
 				"namespace", namespace, "policy", policy.Name)
-			return ConfigurationSettings{}, typeErr
+			return nil, typeErr
 		}
 
-		matches = append(matches, policy.Spec.Payload.Configuration)
+		matches = append(matches, policy)
 		names = append(names, policy.Name)
 	}
 
 	switch len(matches) {
 	case 0:
-		return DefaultConfigurationSettings(), nil
+		return nil, nil
 	case 1:
-		// SettingsFromPayload copies the values out, so nothing aliases the informer cache
-		return SettingsFromPayload(matches[0]), nil
+		return matches[0], nil
 	default:
 		err := fmt.Errorf("found %d configuration WekaPolicies (%v) in namespace %s, expected at most one", len(matches), names, namespace)
 		logger.Error(err, "Cannot choose between configuration WekaPolicies, configuration is unavailable")
+		return nil, err
+	}
+}
+
+// ResolveConfigurationSettings resolves the effective settings from the configuration WekaPolicy.
+//
+// An error means no single valid configuration could be derived and nothing should be served.
+// Finding no configuration policy at all is not an error: nobody asked for anything, so the
+// built-in defaults are the answer.
+func ResolveConfigurationSettings(ctx context.Context, c client.Reader) (ConfigurationSettings, error) {
+	policy, err := FindConfigurationPolicy(ctx, c)
+	if err != nil {
 		return ConfigurationSettings{}, err
 	}
+	if policy == nil {
+		return DefaultConfigurationSettings(), nil
+	}
+	// SettingsFromPayload copies the values out, so nothing aliases the informer cache
+	return SettingsFromPayload(policy.Spec.Payload.Configuration), nil
 }

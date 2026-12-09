@@ -32,6 +32,10 @@
         }
       }
     },
+    "managePlatformResources": {
+      "type": "boolean",
+      "description": "Let the operator create the platform resources from the operator settings instead of rendering them in the chart."
+    },
     "computeMaxHugepagesMiB": {
       "type": "integer",
       "minimum": 0,

@@ -566,6 +566,47 @@
         "WekaCluster"
       ]
     },
+    "ComponentStatus": {
+      "kind": "struct",
+      "description": "ComponentStatus is the observed state of one platform component.",
+      "fields": [
+        {
+          "name": "Name",
+          "jsonName": "name",
+          "type": "string",
+          "optional": false
+        },
+        {
+          "name": "Phase",
+          "jsonName": "phase",
+          "type": "string",
+          "optional": false
+        },
+        {
+          "name": "Message",
+          "jsonName": "message",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "Objects",
+          "jsonName": "objects",
+          "type": "int",
+          "description": "Objects is the number of objects the component currently applies.",
+          "optional": false
+        },
+        {
+          "name": "LastAppliedTime",
+          "jsonName": "lastAppliedTime",
+          "type": "k8s:metav1.Time",
+          "optional": true,
+          "pointer": true
+        }
+      ],
+      "usedBy": [
+        "WekaPolicy"
+      ]
+    },
     "ConfigurationPayload": {
       "kind": "struct",
       "description": "ConfigurationPayload defines the parameters for the configuration policy: operator-wide settings",
@@ -3945,6 +3986,18 @@
           },
           "optional": true,
           "pointer": true
+        },
+        {
+          "name": "Components",
+          "jsonName": "components",
+          "type": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/ComponentStatus"
+            }
+          },
+          "description": "Components is the state of the platform components the operator applies; set on the configuration policy.",
+          "optional": true
         }
       ],
       "usedBy": [

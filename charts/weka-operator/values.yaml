@@ -181,6 +181,11 @@ ocpCompatibility:
       - "worker"
       - "master"
 
+# -- Let the operator create the platform resources (currently the CSI service accounts, RBAC and SecurityContextConstraints)
+# from the operator settings (the configuration WekaPolicy; CSI follows `csi.installationEnabled`) instead of rendering them in this chart.
+# @section -- Platform compatibility
+managePlatformResources: false
+
 # -- Google Kubernetes Engine (GKE) settings. `hugepageConfiguration.enabled` automatically configures hugepages on the
 # GKE nodes, and `disableDriverSigning` disables driver signing enforcement on them
 # (WARNING: both reboot nodes forcefully!).
@@ -679,7 +684,7 @@ rbac:
   namespaces: []
 
 csi:
-  # -- DEPRECATED: set `csi.installationEnabled` in the configuration WekaPolicy instead. Install the embedded CSI driver; used only when the policy does not set it.
+  # -- Install the embedded CSI driver. The configuration WekaPolicy field `csi.installationEnabled` overrides this when set; turning it on through the policy needs `managePlatformResources: true` (otherwise this chart renders the CSI RBAC only when this value is true).
   # @section -- CSI
   installationEnabled: true
   # -- SELinux support mode for the embedded CSI driver: "auto" (enabled when node discovery finds a node with SELinux enabled; those nodes need the Weka SELinux policy, which the chart installs on OpenShift, otherwise mounts fail; clients spanning SELinux and non-SELinux nodes should set "enforced" or "off" explicitly),
