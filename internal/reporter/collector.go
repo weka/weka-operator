@@ -2,12 +2,17 @@ package reporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/weka/weka-operator/pkg/util"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 )
 
@@ -215,28 +220,78 @@ func collectListRaw(ctx context.Context, c client.Client, kind crKind) (client.O
 	return list, nil
 }
 
-// collectDeployment returns the operator's own Deployment(s) from the given
-// namespace (labeled app.kubernetes.io/created-by=weka-operator).
-func collectDeployment(ctx context.Context, c client.Client, namespace string) ([]client.Object, error) {
+// collectDeployments returns the Deployments the operator created in its
+// namespace (embedded CSI controllers) plus its own Deployment (nil = none),
+// the only source Weka Home has for the operator version. The own Deployment
+// may lack the created-by label on installs from custom manifests.
+func collectDeployments(ctx context.Context, c client.Client, namespace string, operator *appsv1.Deployment) ([]client.Object, error) {
 	list := &appsv1.DeploymentList{}
 	if err := c.List(ctx, list,
 		client.InNamespace(namespace),
 		client.MatchingLabels{"app.kubernetes.io/created-by": "weka-operator"},
 	); err != nil {
-		return nil, fmt.Errorf("list operator Deployment: %w", err)
+		return nil, fmt.Errorf("list operator Deployments: %w", err)
+	}
+
+	if operator != nil && !slices.ContainsFunc(list.Items, func(d appsv1.Deployment) bool { return d.UID == operator.UID }) {
+		list.Items = append(list.Items, *operator)
 	}
 	return objectsFrom(list.Items), nil
 }
 
-// collectPods returns all Pods owned by the weka-operator (cluster-wide).
-func collectPods(ctx context.Context, c client.Client) ([]client.Object, error) {
+// missingOperatorDeployment reports whether err means the install has no
+// operator Deployment to report (name unset or not found), as opposed to a
+// failed read.
+func missingOperatorDeployment(err error) bool {
+	var cfgErr *util.ConfigurationError
+	return errors.As(err, &cfgErr) || apierrors.IsNotFound(err)
+}
+
+// collectPods returns all Pods created by the weka-operator (cluster-wide),
+// plus the manager Pods of the operator Deployment (nil = none), which take
+// their labels from the install's manifests and may lack the created-by label.
+func collectPods(ctx context.Context, c client.Client, operator *appsv1.Deployment) ([]client.Object, error) {
 	list := &corev1.PodList{}
 	if err := c.List(ctx, list,
 		client.MatchingLabels{"app.kubernetes.io/created-by": "weka-operator"},
 	); err != nil {
 		return nil, fmt.Errorf("list operator Pods: %w", err)
 	}
+	if operator == nil {
+		return objectsFrom(list.Items), nil
+	}
+
+	selector, err := metav1.LabelSelectorAsSelector(operator.Spec.Selector)
+	if err != nil {
+		return nil, fmt.Errorf("operator Deployment selector: %w", err)
+	}
+	managers := &corev1.PodList{}
+	if err := c.List(ctx, managers,
+		client.InNamespace(operator.Namespace),
+		client.MatchingLabelsSelector{Selector: selector},
+	); err != nil {
+		return nil, fmt.Errorf("list operator manager Pods: %w", err)
+	}
+
+	for i := range managers.Items {
+		pod := &managers.Items[i]
+		if ownedByDeployment(pod, operator) &&
+			!slices.ContainsFunc(list.Items, func(p corev1.Pod) bool { return p.UID == pod.UID }) {
+			list.Items = append(list.Items, *pod)
+		}
+	}
 	return objectsFrom(list.Items), nil
+}
+
+// ownedByDeployment reports whether pod's controller is a ReplicaSet of
+// deployment, which the Deployment controller names
+// <deployment>-<pod-template-hash>. The selector alone is not enough: the
+// chart's control-plane=controller-manager is the kubebuilder default, so
+// another operator's Pods in the same namespace can match it.
+func ownedByDeployment(pod *corev1.Pod, deployment *appsv1.Deployment) bool {
+	owner := metav1.GetControllerOf(pod)
+	return owner != nil && owner.Kind == "ReplicaSet" &&
+		owner.Name == deployment.Name+"-"+pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 }
 
 // collectDaemonSets returns all DaemonSets created by the weka-operator
