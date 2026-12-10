@@ -24,7 +24,7 @@ func (r *containerReconcilerLoop) CsiEnabled() bool {
 }
 
 func (r *containerReconcilerLoop) WekaContainerManagesCsi() bool {
-	return r.container.IsClientContainer() && r.csiEnabled
+	return r.container.IsClientContainer() && r.CsiEnabled()
 }
 
 func CsiSteps(r *containerReconcilerLoop) []lifecycle.Step {
