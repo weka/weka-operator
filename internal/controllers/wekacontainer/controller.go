@@ -129,7 +129,7 @@ func (r *ContainerController) Reconcile(ctx context.Context, req ctrl.Request) (
 		// after the steps: ReconcileWekaLocalStatusOnDeletion stores a read during deletion
 		defer lastLocalPsRead.Delete(container.GetUID())
 	}
-	steps := ContainerReconcileSteps(r, container)
+	steps := ContainerReconcileSteps(ctx, r, container)
 	return reconcilerun.Run(ctx, &steps)
 }
 
