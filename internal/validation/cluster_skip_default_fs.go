@@ -51,13 +51,19 @@ func (clusterSkipDefaultFs) Validate(ctx context.Context, _ client.Client, obj r
 	}
 
 	// CSI is deployed per WekaClient, so this depends on operator config rather
-	// than on the WekaCluster spec.
-	if services.GetSettings(ctx).Csi.InstallationEnabled && !globalconfig.Config.Csi.StorageClassCreationDisabled {
+	// than on the WekaCluster spec. Admission must not block on or panic over an
+	// unresolved configuration policy, so it falls back to the env value.
+	csiEnabled := globalconfig.Config.Csi.Enabled
+	if settings, ok, _ := services.TryGetSettings(); ok {
+		csiEnabled = settings.Csi.InstallationEnabled
+	}
+	if csiEnabled && !globalconfig.Config.Csi.StorageClassCreationDisabled {
 		errs = append(errs, field.Invalid(path, true,
 			"the operator creates CSI storage classes pointing at the `default` filesystem, which it "+
 				"will not create. Volume provisioning through them fails unless you provision "+
 				"`default` yourself. "+
-				"Disable CSI (CSI_INSTALLATION_ENABLED=false), or disable storage class creation "+
+				"Disable CSI (csi.installationEnabled: false in the configuration WekaPolicy, or "+
+				"CSI_INSTALLATION_ENABLED=false), or disable storage class creation "+
 				"(CSI_STORAGE_CLASS_CREATION_DISABLED=true) and supply your own storage class.",
 		))
 	}
