@@ -378,6 +378,8 @@ spec:
               value: "{{ .Values.managementProxy.ingressClass }}"
             - name: NETNS_ENABLED
               value: "{{ .Values.netnsEnabled }}"
+            - name: WEKA_MANAGE_PLATFORM_RESOURCES
+              value: "{{ .Values.managePlatformResources }}"
             - name: CSI_INSTALLATION_ENABLED
               value: "{{ .Values.csi.installationEnabled }}"
             - name: CSI_STORAGE_CLASS_CREATION_DISABLED

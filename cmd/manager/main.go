@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -58,6 +59,7 @@ import (
 	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers"
 	"github.com/weka/weka-operator/internal/controllers/node"
+	"github.com/weka/weka-operator/internal/controllers/platform"
 	"github.com/weka/weka-operator/internal/controllers/wekaclient"
 	"github.com/weka/weka-operator/internal/controllers/wekacluster"
 	"github.com/weka/weka-operator/internal/controllers/wekacontainer"
@@ -190,6 +192,17 @@ func startAsNodeAgent(ctx context.Context, logger logr.Logger) {
 	}
 }
 
+func cacheOptions() cache.Options {
+	opts := secretCacheOptions()
+	if config.Config.ManagePlatformResources {
+		if opts.ByObject == nil {
+			opts.ByObject = map[client.Object]cache.ByObject{}
+		}
+		maps.Copy(opts.ByObject, platform.ManagedObjectCache())
+	}
+	return opts
+}
+
 func secretCacheOptions() cache.Options {
 	if len(config.Config.RbacNamespaces) == 0 {
 		return cache.Options{}
@@ -274,7 +287,7 @@ func startAsManager(ctx context.Context, logger logr.Logger) {
 		// 		},
 		// 	},
 		// },
-		Cache: secretCacheOptions(),
+		Cache: cacheOptions(),
 	})
 	if err != nil {
 		logger.Error(err, "unable to start manager")
@@ -317,6 +330,13 @@ func startAsManager(ctx context.Context, logger logr.Logger) {
 	for _, c := range ctrls {
 		if err = c.SetupWithManager(mgr, setupContextMiddleware(c)); err != nil {
 			logger.Error(err, "unable to add controller to manager")
+			os.Exit(1)
+		}
+	}
+
+	if config.Config.ManagePlatformResources {
+		if err = platform.SetupWithManager(mgr); err != nil {
+			logger.Error(err, "unable to create controller", "controller", "platform")
 			os.Exit(1)
 		}
 	}

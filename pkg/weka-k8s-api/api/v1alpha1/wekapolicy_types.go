@@ -41,7 +41,28 @@ type WekaPolicyStatus struct {
 // TypedPolicyStatus holds status fields specific to a policy type
 type TypedPolicyStatus struct {
 	DistService *DistServiceStatus `json:"distService,omitempty"`
+	// Components is the state of the platform components the operator applies; set on the configuration policy.
+	Components []ComponentStatus `json:"components,omitempty"`
 	// Add other policy-specific statuses here in the future
+}
+
+// Component phases reported in the configuration policy status.
+const (
+	ComponentPhaseApplied  = "Applied"
+	ComponentPhaseDisabled = "Disabled"
+	ComponentPhaseSkipped  = "Skipped"
+	ComponentPhaseError    = "Error"
+)
+
+// ComponentStatus is the observed state of one platform component.
+type ComponentStatus struct {
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Applied;Disabled;Skipped;Error
+	Phase   string `json:"phase"`
+	Message string `json:"message,omitempty"`
+	// Objects is the number of objects the component currently applies.
+	Objects         int          `json:"objects"`
+	LastAppliedTime *metav1.Time `json:"lastAppliedTime,omitempty"`
 }
 
 // DistServiceStatus holds the status for the enable-local-drivers-distribution policy

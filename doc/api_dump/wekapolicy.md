@@ -17,6 +17,7 @@
 - [CleanStaleVirtualDrivesPayload](#cleanstalevirtualdrivespayload)
 - [ConfigurationPayload](#configurationpayload)
 - [DistServiceStatus](#distservicestatus)
+- [ComponentStatus](#componentstatus)
 - [PCIDevices](#pcidevices)
 - [SignOptions](#signoptions)
 - [DriveTypeOverrides](#drivetypeoverrides)
@@ -101,6 +102,7 @@
 | JSON Field | Type | Description |
 |------------|------|-------------|
 | distService | *DistServiceStatus |  |
+| components | []ComponentStatus | Components is the state of the platform components the operator applies; set on the configuration policy. |
 
 ---
 
@@ -202,6 +204,18 @@
 | JSON Field | Type | Description |
 |------------|------|-------------|
 | serviceUrl | string |  |
+
+---
+
+## ComponentStatus
+
+| JSON Field | Type | Description |
+|------------|------|-------------|
+| name | string |  |
+| phase | string |  |
+| message | string |  |
+| objects | int | Objects is the number of objects the component currently applies. |
+| lastAppliedTime | *metav1.Time |  |
 
 ---
 

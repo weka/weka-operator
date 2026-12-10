@@ -33,6 +33,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/factory"
 	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/operations/csi"
+	"github.com/weka/weka-operator/internal/controllers/platform"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/controllers/upgrade"
 	"github.com/weka/weka-operator/internal/controllers/utils"
@@ -91,6 +92,7 @@ func ClientReconcileSteps(ctx context.Context, r *ClientController, wekaClient *
 
 	// Read once so every predicate of this step list agrees even if the settings change mid-pass.
 	csiEnabled := services.GetSettings(ctx).Csi.InstallationEnabled
+	csiBaseReady := waitForPlatform(context.Background(), csiBaseComponent)
 	managesCsi := func() bool { return csiEnabled && !loop.csiDeploymentOwnedByDifferentClient }
 
 	k8sObject := &lifecycle.K8sObject{
@@ -199,12 +201,24 @@ func ClientReconcileSteps(ctx context.Context, r *ClientController, wekaClient *
 					Interval: time.Minute,
 				},
 			},
+			// Reports the wait on CsiDeployed and requeues, but must not stop the pass: spec updates and upgrades
+			// below are unrelated to CSI. The CSI create steps are skipped through csiBaseReady instead.
+			&lifecycle.SimpleStep{
+				State:              &lifecycle.State{Name: condition.CondCsiDeployed},
+				SkipStepStateCheck: true,
+				Run:                waitForCsiBase,
+				Predicates: lifecycle.Predicates{
+					lifecycle.BoolValue(csiEnabled && !csiBaseReady),
+				},
+				ContinueOnError: true,
+			},
 			&lifecycle.SimpleStep{
 				State:              &lifecycle.State{Name: condition.CondCsiDeployed},
 				SkipStepStateCheck: true,
 				Run:                loop.DeployCsiPlugin,
 				Predicates: lifecycle.Predicates{
 					managesCsi,
+					lifecycle.BoolValue(csiBaseReady),
 				},
 				ContinueOnError: true,
 			},
@@ -231,6 +245,7 @@ func ClientReconcileSteps(ctx context.Context, r *ClientController, wekaClient *
 				Run:                loop.DeployCsiNodeDaemonSetForClient,
 				Predicates: lifecycle.Predicates{
 					lifecycle.BoolValue(csiEnabled),
+					lifecycle.BoolValue(csiBaseReady),
 				},
 				ContinueOnError: true,
 			},
@@ -274,6 +289,20 @@ func ClientReconcileSteps(ctx context.Context, r *ClientController, wekaClient *
 			},
 		},
 	}
+}
+
+const csiBaseComponent = "csi-base"
+
+var waitForPlatform = platform.WaitFor
+
+// waitForCsiBase gates the CSI steps on the platform controller having applied the CSI service accounts, RBAC and SCCs.
+func waitForCsiBase(ctx context.Context) error {
+	if waitForPlatform(ctx, csiBaseComponent) {
+		return nil
+	}
+	return lifecycle.NewWaitErrorWithDuration(
+		errors.Errorf("waiting for platform component %s", csiBaseComponent),
+		10*time.Second)
 }
 
 func (c *clientReconcilerLoop) clientManagesCsiDeployment(ctx context.Context) bool {

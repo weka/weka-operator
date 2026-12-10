@@ -62,10 +62,13 @@ func GetTracingFlag() string {
 	return ""
 }
 
+// DriverNameLabel is set on every CSI controller Deployment and node DaemonSet.
+const DriverNameLabel = "weka.io/csi-driver-name"
+
 func GetCsiLabels(csiDriverName string, role CSIRole, parentLabels, csiLabels map[string]string) map[string]string {
 	labels := map[string]string{
-		"weka.io/csi-driver-name": csiDriverName,
-		"weka.io/mode":            string(role),
+		DriverNameLabel: csiDriverName,
+		"weka.io/mode":  string(role),
 	}
 
 	for k, v := range parentLabels {
