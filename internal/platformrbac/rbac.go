@@ -1,7 +1,7 @@
-package platform
+package platformrbac
 
 // The operator creates the platform objects, so it must hold every permission it grants (no escalate/bind).
-// TestOperatorRoleCoversPlatformRules keeps the csi-base markers below in sync with the manifests.
+// TestOperatorRoleCoversPlatformRules (internal/controllers/platform) keeps the csi-base markers below in sync with the manifests.
 
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=create;get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings;roles;rolebindings,verbs=create;get;list;watch;update;patch;delete

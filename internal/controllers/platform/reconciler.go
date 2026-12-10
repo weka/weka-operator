@@ -30,6 +30,7 @@ import (
 
 const (
 	resyncPeriod   = 5 * time.Minute
+	inUseRequeue   = 10 * time.Second
 	fieldManagerPf = "weka-operator-platform-"
 	singletonName  = "platform"
 )
@@ -133,17 +134,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if policy != nil {
 		settings = services.SettingsFromPayload(policy.Spec.Payload.Configuration)
 	}
-	data := &TemplateData{Namespace: namespace, Settings: settings}
+	data := &TemplateData{Namespace: namespace, RbacNamespaces: config.Config.RbacNamespaces, Settings: settings}
 
 	statuses, desired := r.applyComponents(ctx, policy, data)
 	ready := map[string]bool{}
 	unsafeToPrune := map[string]bool{}
+	requeueAfter := resyncPeriod
 	var errs []error
 	for _, s := range statuses {
-		ready[s.Name] = s.Phase == v1alpha1.ComponentPhaseApplied || s.Phase == v1alpha1.ComponentPhaseDisabled
+		ready[s.Name] = s.Phase == v1alpha1.ComponentPhaseApplied
 		unsafeToPrune[s.Name] = s.Phase == v1alpha1.ComponentPhaseError || s.Phase == v1alpha1.ComponentPhaseSkipped
 		if s.Phase == v1alpha1.ComponentPhaseError {
 			errs = append(errs, fmt.Errorf("component %s: %s", s.Name, s.Message))
+		}
+		if s.Phase == v1alpha1.ComponentPhaseDisabled {
+			inUse, err := r.componentInUse(ctx, s.Name, namespace)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			// the workloads are torn down by other controllers, which do not trigger this one
+			if inUse || err != nil {
+				unsafeToPrune[s.Name] = true
+				requeueAfter = inUseRequeue
+			}
 		}
 	}
 	if err := r.prune(ctx, desired, unsafeToPrune); err != nil {
@@ -157,7 +170,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if len(errs) > 0 {
 		return reconcile.Result{}, errors.Join(errs...)
 	}
-	return reconcile.Result{RequeueAfter: resyncPeriod}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+}
+
+func (r *Reconciler) componentInUse(ctx context.Context, name, namespace string) (bool, error) {
+	for _, c := range r.components {
+		if c.Name == name && c.InUse != nil {
+			inUse, err := c.InUse(ctx, r.client, namespace)
+			if err != nil {
+				return false, fmt.Errorf("component %s: %w", name, err)
+			}
+			return inUse, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data *TemplateData) (statuses []v1alpha1.ComponentStatus, desired map[objectKey]struct{}) {

@@ -36,7 +36,10 @@ var (
 
 type TemplateData struct {
 	Namespace string
-	Settings  services.ConfigurationSettings
+	// RbacNamespaces mirrors the chart's rbac.namespaces: when set, namespaced grants are bound per namespace
+	// instead of cluster-wide.
+	RbacNamespaces []string
+	Settings       services.ConfigurationSettings
 }
 
 // RenderResult is the output of rendering one component.

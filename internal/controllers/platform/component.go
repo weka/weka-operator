@@ -2,9 +2,13 @@
 package platform
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/services"
 )
@@ -22,6 +26,9 @@ type Component struct {
 	Manifests fs.FS
 	Enabled   func(services.ConfigurationSettings) bool
 	DependsOn []string
+	// InUse, when set, reports whether workloads still depend on the component's objects; a disabled component is
+	// only pruned once it reports false, so those workloads never run without their RBAC.
+	InUse func(ctx context.Context, c client.Reader, namespace string) (bool, error)
 }
 
 //go:embed manifests/csi-base/*.yaml
@@ -42,8 +49,27 @@ func Components() []Component {
 			Name:      "csi-base",
 			Manifests: mustSub(csiBaseFS, "manifests/csi-base"),
 			Enabled:   func(s services.ConfigurationSettings) bool { return s.Csi.InstallationEnabled },
+			InUse:     csiWorkloadsExist,
 		},
 	}
+}
+
+// csiLabel is set on every CSI controller Deployment and node DaemonSet (operations/csi.GetCsiLabels).
+const csiLabel = "weka.io/csi-driver-name"
+
+func csiWorkloadsExist(ctx context.Context, c client.Reader, namespace string) (bool, error) {
+	deployments := &appsv1.DeploymentList{}
+	if err := c.List(ctx, deployments, client.InNamespace(namespace), client.HasLabels{csiLabel}, client.Limit(1)); err != nil {
+		return false, fmt.Errorf("list csi deployments: %w", err)
+	}
+	if len(deployments.Items) > 0 {
+		return true, nil
+	}
+	daemonSets := &appsv1.DaemonSetList{}
+	if err := c.List(ctx, daemonSets, client.InNamespace(namespace), client.HasLabels{csiLabel}, client.Limit(1)); err != nil {
+		return false, fmt.Errorf("list csi daemonsets: %w", err)
+	}
+	return len(daemonSets.Items) > 0, nil
 }
 
 // sortComponents orders components so each follows its dependencies.

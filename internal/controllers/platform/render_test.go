@@ -142,3 +142,36 @@ func TestRenderAppliesRolesBeforeTheirBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderCsiSecretsBindingFollowsRbacNamespaces(t *testing.T) {
+	c := componentByName(t, "csi-base")
+	secretsBindings := func(d *TemplateData) []string {
+		t.Helper()
+		res, err := Render(c, d, allAvailable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range res.Objects {
+			if o.GetName() == "csi-wekafs-controller-secrets-crb" || o.GetName() == "csi-wekafs-controller-secrets-rb" {
+				got = append(got, o.GetKind()+" "+o.GetNamespace()+"/"+o.GetName())
+			}
+		}
+		sort.Strings(got)
+		return got
+	}
+
+	if got, want := secretsBindings(testValues()), []string{"ClusterRoleBinding /csi-wekafs-controller-secrets-crb"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("cluster-wide: got %v, want %v", got, want)
+	}
+
+	restricted := testValues()
+	restricted.RbacNamespaces = []string{"tenant-a", "weka-test"}
+	want := []string{
+		"RoleBinding tenant-a/csi-wekafs-controller-secrets-rb",
+		"RoleBinding weka-test/csi-wekafs-controller-secrets-rb",
+	}
+	if got := secretsBindings(restricted); !reflect.DeepEqual(got, want) {
+		t.Errorf("restricted: got %v, want %v", got, want)
+	}
+}

@@ -13,7 +13,7 @@ Paths are relative to `internal/controllers/platform/`.
 | Reconciler: apply, prune, status, watches | `reconciler.go` |
 | `WaitFor` gate, `ManagedObjectCache` | `gate.go` |
 | CSI deploy gate step | `internal/controllers/wekaclient/client_reconciler_loop.go` (`waitForCsiBase`) |
-| RBAC markers (including every csi-base role rule) | `rbac.go` |
+| RBAC markers (including every csi-base role rule) | `internal/platformrbac/rbac.go` |
 | `csi-base` manifests (SAs, RBAC, SCCs) | `manifests/csi-base/` |
 | Operator-role coverage test | `rbac_coverage_test.go` |
 | Registration | `cmd/manager/main.go` |

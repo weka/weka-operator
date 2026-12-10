@@ -112,12 +112,13 @@ crd: ## Generate CustomResourceDefinition objects.
 	$(CONTROLLER_GEN) crd paths="./pkg/weka-k8s-api/..." output:crd:artifacts:config=pkg/weka-k8s-api/crds/v1alpha1
 
 RBAC = charts/weka-operator/files/rbac/role.yaml
-$(RBAC): internal/controllers/*.go internal/controllers/*/*.go internal/admission/*.go
+$(RBAC): internal/controllers/*.go internal/controllers/*/*.go internal/admission/*.go internal/platformrbac/*.go
 
 .PHONY: rbac
 rbac: $(RBAC) ## Generate RBAC objects.
-	mkdir -p charts/weka-operator/files/rbac
+	mkdir -p charts/weka-operator/files/rbac charts/weka-operator/files/rbac/platform
 	$(CONTROLLER_GEN) rbac:roleName=weka-operator-manager-role paths="./internal/controllers/..." paths="./internal/admission/..." output:rbac:artifacts:config=charts/weka-operator/files/rbac
+	$(CONTROLLER_GEN) rbac:roleName=weka-operator-platform-role paths="./internal/platformrbac/..." output:rbac:artifacts:config=charts/weka-operator/files/rbac/platform
 
 .PHONY: manifests
 manifests: crd rbac api-docs## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.

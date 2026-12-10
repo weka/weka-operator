@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -253,8 +254,8 @@ func TestReconcileHonoursPolicyDisablingCsi(t *testing.T) {
 	if n := countManaged(t, c); n != 0 {
 		t.Fatalf("managed objects = %d, want 0", n)
 	}
-	if !r.gate.wait(context.Background(), "csi-base") {
-		t.Error("a disabled component counts as ready")
+	if r.gate.wait(context.Background(), "csi-base") {
+		t.Error("a disabled component is not ready")
 	}
 }
 
@@ -265,5 +266,44 @@ func TestReconcileLeavesPolicyWithoutStatusAlone(t *testing.T) {
 	reconcileSingleton(t, r)
 	if got := getPolicy(t, c); got.Status.TypedStatus != nil {
 		t.Errorf("typed status written before the policy controller set the required fields: %+v", got.Status)
+	}
+}
+
+func TestReconcileKeepsDisabledCsiBaseWhileCsiWorkloadsExist(t *testing.T) {
+	ctx := context.Background()
+	r, c := newTestReconciler(t, true, policy(nil))
+	reconcileSingleton(t, r)
+	applied := countManaged(t, c)
+
+	csiController := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "csi-controller", Namespace: "weka-test", Labels: map[string]string{csiLabel: "csi.weka.io"},
+	}}
+	if err := c.Create(ctx, csiController); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	got := getPolicy(t, c)
+	got.Spec.Payload.Configuration.Csi = &v1alpha1.CsiSpec{InstallationEnabled: &off}
+	if err := c.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: singletonName}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countManaged(t, c); n != applied {
+		t.Fatalf("managed objects while csi workloads exist = %d, want %d", n, applied)
+	}
+	if res.RequeueAfter != inUseRequeue {
+		t.Errorf("requeue = %s, want %s", res.RequeueAfter, inUseRequeue)
+	}
+
+	if err := c.Delete(ctx, csiController); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSingleton(t, r)
+	if n := countManaged(t, c); n != 0 {
+		t.Fatalf("managed objects after csi workloads are gone = %d, want 0", n)
 	}
 }

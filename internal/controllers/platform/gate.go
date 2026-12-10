@@ -43,7 +43,8 @@ func (g *gateState) wait(ctx context.Context, name string) bool {
 var gate = &gateState{}
 
 // WaitFor reports whether a platform component is applied and usable. It never blocks, and returns true when the
-// operator does not manage platform resources (the Helm chart renders them then). A disabled component counts as ready.
+// operator does not manage platform resources (the Helm chart renders them then). A disabled component is not ready:
+// callers gate on their own enablement setting too, which the platform may not have applied yet.
 func WaitFor(ctx context.Context, component string) bool {
 	return gate.wait(ctx, component)
 }
