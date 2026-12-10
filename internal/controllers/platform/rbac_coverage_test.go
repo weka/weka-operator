@@ -40,25 +40,21 @@ func covered(held map[ruleKey]bool, k ruleKey) bool {
 }
 
 func TestOperatorRoleCoversPlatformRules(t *testing.T) {
+	raw, err := os.ReadFile("../../../charts/weka-operator/files/rbac/role.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var heldRules []rbacv1.PolicyRule
-	for _, path := range []string{
-		"../../../charts/weka-operator/files/rbac/role.yaml",
-		"../../../charts/weka-operator/files/rbac/platform/role.yaml",
-	} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		if strings.TrimSpace(doc) == "" {
+			continue
+		}
+		var role rbacv1.ClusterRole
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
 			t.Fatal(err)
 		}
-		for _, doc := range strings.Split(string(raw), "\n---\n") {
-			if strings.TrimSpace(doc) == "" {
-				continue
-			}
-			var role rbacv1.ClusterRole
-			if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
-				t.Fatal(err)
-			}
-			heldRules = append(heldRules, role.Rules...)
-		}
+		heldRules = append(heldRules, role.Rules...)
 	}
 	held := expandRules(heldRules)
 
@@ -93,7 +89,7 @@ func TestOperatorRoleCoversPlatformRules(t *testing.T) {
 				}
 				for k := range expandRules(rules) {
 					if !covered(held, k) {
-						t.Errorf("%s %s/%s: operator role lacks %s %s %s; add a +kubebuilder:rbac marker in internal/platformrbac/rbac.go and run make rbac",
+						t.Errorf("%s %s/%s: operator role lacks %s %s %s; add a +kubebuilder:rbac marker in rbac.go and run make rbac",
 							c.Name, obj.GetKind(), obj.GetName(), k.group, k.resource, k.verb)
 					}
 				}
