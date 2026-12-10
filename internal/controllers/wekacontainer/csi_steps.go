@@ -12,7 +12,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/operations/csi"
@@ -20,8 +19,12 @@ import (
 	"github.com/weka/weka-operator/pkg/util"
 )
 
+func (r *containerReconcilerLoop) CsiEnabled() bool {
+	return r.csiEnabled
+}
+
 func (r *containerReconcilerLoop) WekaContainerManagesCsi() bool {
-	return r.container.IsClientContainer() && config.Config.Csi.Enabled
+	return r.container.IsClientContainer() && r.CsiEnabled()
 }
 
 func CsiSteps(r *containerReconcilerLoop) []lifecycle.Step {

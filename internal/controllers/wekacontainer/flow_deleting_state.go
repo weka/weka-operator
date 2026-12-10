@@ -79,7 +79,7 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 				func() bool {
 					return r.wekaClient != nil && r.wekaClient.Spec.TargetCluster.Name != ""
 				},
-				lifecycle.BoolValue(config.Config.Csi.Enabled),
+				r.CsiEnabled,
 			},
 		},
 		// Re-assert the csi-node claim on the way out too, not just while serving. A container that

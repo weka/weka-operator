@@ -1,6 +1,7 @@
 package wekacontainer
 
 import (
+	"context"
 	"sync"
 
 	"github.com/weka/go-steps-engine/lifecycle"
@@ -60,6 +61,7 @@ func (lm *LockMap) GetLock(id string) *sync.Mutex {
 
 type containerReconcilerLoop struct {
 	client.Client
+	csiEnabled       bool
 	RestClient       rest.Interface
 	Scheme           *runtime.Scheme
 	KubeService      kubernetes.KubeService
@@ -89,11 +91,13 @@ type containerReconcilerLoop struct {
 	_cluster *weka.WekaCluster
 }
 
-func ContainerReconcileSteps(r *ContainerController, container *weka.WekaContainer) lifecycle.StepsEngine {
+func ContainerReconcileSteps(ctx context.Context, r *ContainerController, container *weka.WekaContainer) lifecycle.StepsEngine {
 	restClient := r.RestClient
 
 	loop := NewContainerReconcileLoop(r, restClient)
 	loop.container = container
+	// read once so every CSI predicate of this pass agrees
+	loop.csiEnabled = services.GetSettings(ctx).Csi.InstallationEnabled
 
 	k8sObject := &lifecycle.K8sObject{
 		Client:     loop.Client,

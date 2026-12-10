@@ -6,8 +6,11 @@ import (
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	globalconfig "github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/internal/services"
 )
 
 // withCsi sets the CSI operator-config knobs for the duration of the test,
@@ -18,7 +21,17 @@ func withCsi(t *testing.T, enabled, storageClassCreationDisabled bool) {
 	prevDisabled := globalconfig.Config.Csi.StorageClassCreationDisabled
 	globalconfig.Config.Csi.Enabled = enabled
 	globalconfig.Config.Csi.StorageClassCreationDisabled = storageClassCreationDisabled
+	prevNs := globalconfig.Config.OperatorPodNamespace
+	globalconfig.Config.OperatorPodNamespace = "ns"
+	scheme := runtime.NewScheme()
+	if err := weka.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := services.RefreshSettings(context.Background(), fake.NewClientBuilder().WithScheme(scheme).Build()); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
+		globalconfig.Config.OperatorPodNamespace = prevNs
 		globalconfig.Config.Csi.Enabled = prevEnabled
 		globalconfig.Config.Csi.StorageClassCreationDisabled = prevDisabled
 	})
