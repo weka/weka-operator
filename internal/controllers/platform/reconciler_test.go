@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/internal/controllers/operations/csi"
 	"github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 )
 
@@ -276,7 +277,7 @@ func TestReconcileKeepsDisabledCsiBaseWhileCsiWorkloadsExist(t *testing.T) {
 	applied := countManaged(t, c)
 
 	csiController := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Name: "csi-controller", Namespace: "weka-test", Labels: map[string]string{csiLabel: "csi.weka.io"},
+		Name: "csi-controller", Namespace: "weka-test", Labels: map[string]string{csi.DriverNameLabel: "csi.weka.io"},
 	}}
 	if err := c.Create(ctx, csiController); err != nil {
 		t.Fatal(err)

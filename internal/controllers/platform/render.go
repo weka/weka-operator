@@ -36,8 +36,7 @@ var (
 
 type TemplateData struct {
 	Namespace string
-	// RbacNamespaces mirrors the chart's rbac.namespaces: when set, namespaced grants are bound per namespace
-	// instead of cluster-wide.
+	// RbacNamespaces mirrors the chart's rbac.namespaces.
 	RbacNamespaces []string
 	Settings       services.ConfigurationSettings
 }

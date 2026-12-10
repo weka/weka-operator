@@ -139,23 +139,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	statuses, desired := r.applyComponents(ctx, policy, data)
 	ready := map[string]bool{}
 	unsafeToPrune := map[string]bool{}
-	requeueAfter := resyncPeriod
+	anyInUse := false
 	var errs []error
-	for _, s := range statuses {
+	// applyComponents returns one status per component, in r.components order
+	for i, s := range statuses {
 		ready[s.Name] = s.Phase == v1alpha1.ComponentPhaseApplied
 		unsafeToPrune[s.Name] = s.Phase == v1alpha1.ComponentPhaseError || s.Phase == v1alpha1.ComponentPhaseSkipped
 		if s.Phase == v1alpha1.ComponentPhaseError {
 			errs = append(errs, fmt.Errorf("component %s: %s", s.Name, s.Message))
 		}
-		if s.Phase == v1alpha1.ComponentPhaseDisabled {
-			inUse, err := r.componentInUse(ctx, s.Name, namespace)
+		if c := r.components[i]; s.Phase == v1alpha1.ComponentPhaseDisabled && c.InUse != nil {
+			inUse, err := c.InUse(ctx, r.client, namespace)
 			if err != nil {
-				errs = append(errs, err)
+				errs = append(errs, fmt.Errorf("component %s: %w", s.Name, err))
 			}
-			// the workloads are torn down by other controllers, which do not trigger this one
 			if inUse || err != nil {
 				unsafeToPrune[s.Name] = true
-				requeueAfter = inUseRequeue
+				anyInUse = true
 			}
 		}
 	}
@@ -170,20 +170,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if len(errs) > 0 {
 		return reconcile.Result{}, errors.Join(errs...)
 	}
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
-}
-
-func (r *Reconciler) componentInUse(ctx context.Context, name, namespace string) (bool, error) {
-	for _, c := range r.components {
-		if c.Name == name && c.InUse != nil {
-			inUse, err := c.InUse(ctx, r.client, namespace)
-			if err != nil {
-				return false, fmt.Errorf("component %s: %w", name, err)
-			}
-			return inUse, nil
-		}
+	if anyInUse {
+		// the workloads are torn down by other controllers, which do not trigger this one
+		return reconcile.Result{RequeueAfter: inUseRequeue}, nil
 	}
-	return false, nil
+	return reconcile.Result{RequeueAfter: resyncPeriod}, nil
 }
 
 func (r *Reconciler) applyComponents(ctx context.Context, policy *v1alpha1.WekaPolicy, data *TemplateData) (statuses []v1alpha1.ComponentStatus, desired map[objectKey]struct{}) {

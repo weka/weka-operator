@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/weka/weka-operator/internal/controllers/operations/csi"
 	"github.com/weka/weka-operator/internal/services"
 )
 
@@ -54,19 +55,16 @@ func Components() []Component {
 	}
 }
 
-// csiLabel is set on every CSI controller Deployment and node DaemonSet (operations/csi.GetCsiLabels).
-const csiLabel = "weka.io/csi-driver-name"
-
 func csiWorkloadsExist(ctx context.Context, c client.Reader, namespace string) (bool, error) {
 	deployments := &appsv1.DeploymentList{}
-	if err := c.List(ctx, deployments, client.InNamespace(namespace), client.HasLabels{csiLabel}, client.Limit(1)); err != nil {
+	if err := c.List(ctx, deployments, client.InNamespace(namespace), client.HasLabels{csi.DriverNameLabel}); err != nil {
 		return false, fmt.Errorf("list csi deployments: %w", err)
 	}
 	if len(deployments.Items) > 0 {
 		return true, nil
 	}
 	daemonSets := &appsv1.DaemonSetList{}
-	if err := c.List(ctx, daemonSets, client.InNamespace(namespace), client.HasLabels{csiLabel}, client.Limit(1)); err != nil {
+	if err := c.List(ctx, daemonSets, client.InNamespace(namespace), client.HasLabels{csi.DriverNameLabel}); err != nil {
 		return false, fmt.Errorf("list csi daemonsets: %w", err)
 	}
 	return len(daemonSets.Items) > 0, nil
