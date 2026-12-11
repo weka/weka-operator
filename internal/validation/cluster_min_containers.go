@@ -34,6 +34,10 @@ func (clusterMinContainers) Validate(_ context.Context, _ client.Client, obj run
 	if cluster.Spec.Dynamic == nil {
 		return nil
 	}
+	// An expand cluster joins an existing weka cluster and never forms one, so the minimum does not apply.
+	if cluster.IsExpand() {
+		return nil
+	}
 
 	config := cluster.Spec.Dynamic
 
