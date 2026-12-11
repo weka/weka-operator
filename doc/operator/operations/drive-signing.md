@@ -19,6 +19,11 @@ spec:
       type: "all-not-root"
 ```
 
+`all-not-root` signs every disk that is not mounted and has no mounted partitions. It skips
+rotational devices (`/sys/block/<dev>/queue/rotational` = 1), such as boot RAID volumes, because WEKA
+refuses to add them as drives. OCI block volumes (model `BlockVolume`) are the exception: they report
+as rotational but WEKA accepts them, so they are still signed.
+
 To target specific drives by serial instead of a discovery rule, use `type: device-serials` with
 `deviceSerials`:
 
