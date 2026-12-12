@@ -519,7 +519,7 @@ def is_unsupported_rotational(device_path: str) -> bool:
     except OSError:
         return False
     try:
-        with open(f"{sys_dir}/device/model") as f:
+        with open(f"{sys_dir}/device/model", errors="replace") as f:
             return f.read().strip() != "BlockVolume"
     except OSError:
         return True
