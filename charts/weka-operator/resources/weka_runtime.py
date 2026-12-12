@@ -509,6 +509,35 @@ async def find_disks() -> List[Disk]:
     return disks
 
 
+def is_unsupported_rotational(device_path: str) -> bool:
+    # Mirrors WEKA drive provisioning: rotational drives are rejected, except OCI "BlockVolume" (SSD-backed).
+    sys_dir = f"/sys/block/{os.path.basename(device_path)}"
+    try:
+        with open(f"{sys_dir}/queue/rotational") as f:
+            if f.read().strip() != "1":
+                return False
+    except OSError:
+        return False
+    try:
+        with open(f"{sys_dir}/device/model", errors="replace") as f:
+            return f.read().strip() != "BlockVolume"
+    except OSError:
+        return True
+
+
+async def find_signable_disks() -> List[Disk]:
+    """Unmounted disks, minus rotational ones WEKA would refuse to provision."""
+    disks = []
+    for disk in await find_disks():
+        if disk.is_mounted:
+            continue
+        if is_unsupported_rotational(disk.path):
+            logging.info(f"Skipping rotational device {disk.path}")
+            continue
+        disks.append(disk)
+    return disks
+
+
 async def sign_not_mounted(options: dict) -> List[str]:
     """
     Signs all disk devices that are not mounted and have no mounted partitions.
@@ -516,9 +545,7 @@ async def sign_not_mounted(options: dict) -> List[str]:
     :return: list of signed drive paths
     """
     logging.info("Signing drives that are not mounted")
-    all_disks = await find_disks()
-
-    unmounted_disks = [disk for disk in all_disks if not disk.is_mounted]
+    unmounted_disks = await find_signable_disks()
     logging.info(f"Found {len(unmounted_disks)} unmounted disks to sign: {[d.path for d in unmounted_disks]}")
 
     signed_drives = await sign_device_paths_batch([disk.path for disk in unmounted_disks], options)
@@ -931,9 +958,7 @@ async def sign_not_mounted_for_proxy(options: SignOptions) -> List[dict]:
     Returns list of dicts with physical_uuid, serial, capacity_gib for each drive.
     """
     logging.info("Signing unmounted drives for proxy mode")
-    all_disks = await find_disks()
-
-    unmounted_disks = [disk for disk in all_disks if not disk.is_mounted]
+    unmounted_disks = await find_signable_disks()
     logging.info(f"Found {len(unmounted_disks)} unmounted disks to sign for proxy: {[d.path for d in unmounted_disks]}")
 
     return await sign_device_paths_for_proxy_batch([disk.path for disk in unmounted_disks], options)
