@@ -70,6 +70,8 @@ func (r *WekaClusterReconciler) Reconcile(initContext context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
+	logger.SetValues("object_uid", string(loop.cluster.GetUID()))
+
 	// NOTE: throttling map should be initialized before we define ReconciliationSteps,
 	// otherwise the throttling will not work as expected
 	if loop.cluster.Status.Timestamps == nil {
