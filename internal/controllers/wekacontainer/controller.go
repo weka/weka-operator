@@ -124,7 +124,8 @@ func (r *ContainerController) Reconcile(ctx context.Context, req ctrl.Request) (
 		container.Status.Timestamps = make(map[string]metav1.Time)
 	}
 
-	logger.SetValues("mode", container.Spec.Mode, "uuid", string(container.GetUID()))
+	uid := string(container.GetUID())
+	logger.SetValues("mode", container.Spec.Mode, "uuid", uid, "object_uid", uid)
 	if container.DeletionTimestamp != nil {
 		// after the steps: ReconcileWekaLocalStatusOnDeletion stores a read during deletion
 		defer lastLocalPsRead.Delete(container.GetUID())

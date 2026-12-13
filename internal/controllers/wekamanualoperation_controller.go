@@ -69,6 +69,8 @@ func (r *WekaManualOperationReconciler) Reconcile(ctx context.Context, req ctrl.
 		logger.Error(err, "Failed to get WekaManualOperation")
 		return ctrl.Result{}, err
 	}
+
+	logger.SetValues("object_uid", string(wekaManualOperation.GetUID()))
 	logger.Info("Reconciling WekaManualOperation", "action", wekaManualOperation.Spec.Action)
 
 	loop := manualOpLoop{

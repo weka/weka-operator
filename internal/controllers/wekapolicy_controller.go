@@ -90,6 +90,8 @@ func (r *WekaPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		logger.Error(err, "Failed to get WekaPolicy")
 		return ctrl.Result{}, err
 	}
+
+	logger.SetValues("object_uid", string(wekaPolicy.GetUID()))
 	logger.Info("Reconciling WekaPolicy", "type", wekaPolicy.Spec.Type)
 
 	// spec.type is optional: the type is derived from the payload when it is unset, and an

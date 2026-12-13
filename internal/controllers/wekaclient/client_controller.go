@@ -49,7 +49,8 @@ func (c *ClientController) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 	}
 
-	logger.SetValues("client_uuid", string(wekaClient.GetUID()))
+	uid := string(wekaClient.GetUID())
+	logger.SetValues("client_uuid", uid, "object_uid", uid)
 	steps := ClientReconcileSteps(ctx, c, wekaClient)
 	return reconcilerun.Run(ctx, &steps)
 }
