@@ -1,4 +1,3 @@
-{{- if .Values.csi.installationEnabled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -50,4 +49,3 @@ roleRef:
   kind: ClusterRole
   name: "csi-wekafs-node-cr"
   apiGroup: rbac.authorization.k8s.io
-{{- end}}
