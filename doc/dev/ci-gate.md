@@ -52,10 +52,12 @@ notice). The two tests run in parallel after it:
   must be a release that drivers.weka.io has drivers for.
 - Both contexts run one execution at a time across all PRs: clients-only waits until both are
   free (`wait_for_lab.sh`), and waits again when another run takes one first (409
-  `CONTEXT_IN_USE`). A backend WekaCluster that is not usable (409 `BACKEND_EXECUTION_ERROR`: not
-  Ready, missing, no join IPs) is retried every 2 min too, since the next upgrade-extended on
-  `operator-mq-ci` rebuilds it. All of it for up to 150 min. When this run's upgrade-extended got
-  `operator-mq-ci`, clients-only waits for it to finish.
+  `CONTEXT_IN_USE`). A backend WekaCluster that is not usable yet (409 `BACKEND_EXECUTION_ERROR`:
+  missing, not Ready, no join IPs) is retried every 2 min too, since the next upgrade-extended on
+  `operator-mq-ci` rebuilds it; any other backend error fails at once. All of it for up to 150 min.
+  When this run's upgrade-extended got `operator-mq-ci`, clients-only waits for it to finish. A
+  clients-only that fails after about 150 min with a not-Ready backend usually means no
+  upgrade-extended rebuilt the WekaCluster on `operator-mq-ci` in that time.
 - A busy VM pool is retried for up to 1 h inside each VM execution (step `AcquireVMCluster`). The
   jobs wait up to 3 h for each execution, and their limit is 5 h.
 - If a job fails or is cancelled, it stops its still-running executions; when the reply to a create

@@ -501,9 +501,10 @@ jobs:
       - name: Create clients-only execution
         # Both contexts run one execution at a time across all PRs: wait until both are free, and
         # wait again if another run took one between the check and the POST (409 CONTEXT_IN_USE).
-        # A backend WekaCluster that is not usable (409 BACKEND_EXECUTION_ERROR: not Ready, missing,
-        # no join IPs) is also waited out, every 2 min: the next upgrade-extended on operator-mq-ci,
-        # often this run's own, rebuilds it. All of it for at most CLIENTS_ONLY_WAIT_MINUTES.
+        # A backend WekaCluster that is not usable yet (409 BACKEND_EXECUTION_ERROR: missing, not
+        # Ready, no join IPs) is also waited out, every 2 min: the next upgrade-extended on
+        # operator-mq-ci, often this run's own, rebuilds it. Any other error fails at once. All of
+        # it for at most CLIENTS_ONLY_WAIT_MINUTES.
         id: create_execution
         run: |
           BODY=$(jq -n \
@@ -528,12 +529,13 @@ jobs:
           deadline=$((SECONDS + CLIENTS_ONLY_WAIT_MINUTES * 60))
           while true; do
             left=$(( (deadline - SECONDS + 59) / 60 ))
-            (( left > 0 )) || { echo "::error::no usable backend after ${CLIENTS_ONLY_WAIT_MINUTES}m: $out"; exit 1; }
+            (( left > 0 )) || { echo "::error::gave up after ${CLIENTS_ONLY_WAIT_MINUTES}m, last reply: $out"; exit 1; }
             WAIT_MINUTES=$left operator/.github/scripts/wait_for_lab.sh
             if out=$(operator/.github/scripts/run_testing_flow.sh create 2>&1); then echo "$out"; break; fi
             if grep -q CONTEXT_IN_USE <<< "$out"; then
               echo "taken by another run meanwhile (409 CONTEXT_IN_USE), waiting again"
-            elif grep -q BACKEND_EXECUTION_ERROR <<< "$out"; then
+              sleep 30
+            elif grep -qE 'found 0|not \\"Ready\\"|no join IPs' <<< "$out"; then
               echo "[$(date -u '+%H:%M:%S')] backend not usable yet, retrying in 2 min: $(grep -o '"error":"[^}]*' <<< "$out")"
               sleep 120
             else
@@ -556,7 +558,6 @@ jobs:
         id: run_test
         env:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
-          TEST_NAME: clients-only
         run: operator/.github/scripts/run_testing_flow.sh wait
 
       - name: Stop the clients-only execution if this job failed or was cancelled
