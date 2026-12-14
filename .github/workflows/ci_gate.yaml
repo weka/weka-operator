@@ -500,8 +500,10 @@ jobs:
 
       - name: Create clients-only execution
         # Both contexts run one execution at a time across all PRs: wait until both are free, and
-        # wait again if another run took one between the check and the POST (409 CONTEXT_IN_USE),
-        # for at most CLIENTS_ONLY_WAIT_MINUTES in all.
+        # wait again if another run took one between the check and the POST (409 CONTEXT_IN_USE).
+        # A backend WekaCluster that is not usable (409 BACKEND_EXECUTION_ERROR: not Ready, missing,
+        # no join IPs) is also waited out, every 2 min: the next upgrade-extended on operator-mq-ci,
+        # often this run's own, rebuilds it. All of it for at most CLIENTS_ONLY_WAIT_MINUTES.
         id: create_execution
         run: |
           BODY=$(jq -n \
@@ -525,10 +527,18 @@ jobs:
           export BODY
           deadline=$((SECONDS + CLIENTS_ONLY_WAIT_MINUTES * 60))
           while true; do
-            WAIT_MINUTES=$(( (deadline - SECONDS + 59) / 60 )) operator/.github/scripts/wait_for_lab.sh
+            left=$(( (deadline - SECONDS + 59) / 60 ))
+            (( left > 0 )) || { echo "::error::no usable backend after ${CLIENTS_ONLY_WAIT_MINUTES}m: $out"; exit 1; }
+            WAIT_MINUTES=$left operator/.github/scripts/wait_for_lab.sh
             if out=$(operator/.github/scripts/run_testing_flow.sh create 2>&1); then echo "$out"; break; fi
-            grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
-            echo "taken by another run meanwhile (409 CONTEXT_IN_USE), waiting again"
+            if grep -q CONTEXT_IN_USE <<< "$out"; then
+              echo "taken by another run meanwhile (409 CONTEXT_IN_USE), waiting again"
+            elif grep -q BACKEND_EXECUTION_ERROR <<< "$out"; then
+              echo "[$(date -u '+%H:%M:%S')] backend not usable yet, retrying in 2 min: $(grep -o '"error":"[^}]*' <<< "$out")"
+              sleep 120
+            else
+              echo "$out"; exit 1
+            fi
           done
 
       - name: Notify clients-only started
