@@ -416,7 +416,9 @@ jobs:
                 "with-data-services": true
               }
             }')
-          LAB_BODY=$(jq '.config += {"node-selector": {"weka.io/dedicated": "upgrade-extended"}, "local-builder": true}' <<< "$BODY")
+          # 5 drives per drive container, below the flow's default of 6.
+          LAB_BODY=$(jq '.config += {"node-selector": {"weka.io/dedicated": "upgrade-extended"}, "local-builder": true,
+            "num-drives": 5}' <<< "$BODY")
           VM_BODY=$(jq '.kubeContext = "vm" | .config += {"vm-count": 8, "num-drives": 2, "drive-cores": 1,
             "compute-cores": 1, "compute-hugepages": 10000, "weka-dir-on-root-disk": true}' <<< "$BODY")
           if out=$(BODY=$LAB_BODY operator/.github/scripts/run_testing_flow.sh create 2>&1); then

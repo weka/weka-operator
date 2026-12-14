@@ -35,7 +35,8 @@ Every run starts fresh executions; only the operator image is reused when one wa
 published for the commit (job `publish_operator`, read back from its `Operator versions: ...`
 notice). The two tests run in parallel after it:
 
-- **upgrade-extended** runs on the shared lab cluster `operator-mq-ci` when it is free. When
+- **upgrade-extended** runs on the shared lab cluster `operator-mq-ci` when it is free, with 5
+  drives per drive container (`num-drives`; the flow's default is 6). When
   another run holds it (409 `CONTEXT_IN_USE`), it runs with `kubeContext: "vm"` instead: the
   testing service claims 8 Scalar backend VMs through Port for the execution and releases them when
   it ends, whatever the outcome. On VMs the cluster is sized for them (2 NVMe and about 56 GiB of
