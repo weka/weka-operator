@@ -52,9 +52,10 @@ func (clusterSkipDefaultFs) Validate(ctx context.Context, _ client.Client, obj r
 
 	// CSI is deployed per WekaClient, so this depends on operator config rather
 	// than on the WekaCluster spec. Admission must not block on or panic over an
-	// unresolved configuration policy, so it falls back to the defaults.
-	settings, ok, _ := services.TryGetSettings()
-	if !ok {
+	// unresolved or invalid configuration policy, so it falls back to the defaults;
+	// the resolver already logs and reports a resolution error on the policy.
+	settings, ok, err := services.TryGetSettings()
+	if !ok || err != nil {
 		settings = services.DefaultConfigurationSettings()
 	}
 	if settings.Csi.InstallationEnabled && !globalconfig.Config.Csi.StorageClassCreationDisabled {
