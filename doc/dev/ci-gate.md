@@ -59,7 +59,7 @@ notice). The two tests run in parallel after it:
   clients-only that fails after about 150 min with a not-Ready backend usually means no
   upgrade-extended rebuilt the WekaCluster on `operator-mq-ci` in that time.
 - A busy VM pool is retried for up to 1 h inside each VM execution (step `AcquireVMCluster`). The
-  jobs wait up to 3 h for each execution, and their limit is 5 h.
+  jobs wait up to 200 min for each execution, and their limit is 5 h.
 - If a job fails or is cancelled, it stops its still-running executions; when the reply to a create
   request was lost, it finds them by the tag `[upg-<run id>-<attempt>]` or `[co-<run id>-<attempt>]` in
   their comment.
