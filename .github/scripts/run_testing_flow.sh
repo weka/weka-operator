@@ -2,8 +2,9 @@
 # Used by drive_sharing.yaml. Subcommands against the testing service:
 #   create  - POST $BODY as a new execution. Writes step output execution_id.
 #   wait    - poll $EXECUTION_ID every 60 s until it succeeds; fails on any other final status,
-#             after 5 consecutive unreadable polls, or after 180 minutes (the VM claim, up to 1 h
-#             when the pool is busy, is part of the execution).
+#             after 5 consecutive unreadable polls, or after 200 minutes (the VM claim, up to 1 h
+#             when the pool is busy, and the cluster bring-up are part of the execution, on top of
+#             the test's 2 h).
 #   stop    - best-effort stop of $EXECUTION_ID, or, when it is empty (create's reply was lost or the
 #             job was cancelled first), of every running/pending execution whose comment carries
 #             [$CI_RUN_TAG]; never fails.
@@ -34,7 +35,7 @@ create() {
 }
 
 wait_for() {
-  local max_polls=180 max_empty=5 empty=0 status code rc i name=drive-sharing-regression
+  local max_polls=200 max_empty=5 empty=0 status code rc i name=drive-sharing-regression
   local curl_err resp_body
   curl_err=$(mktemp); resp_body=$(mktemp)
   for ((i=1; i<=max_polls; i++)); do
