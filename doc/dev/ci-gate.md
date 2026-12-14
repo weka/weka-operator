@@ -151,7 +151,7 @@ wait for each other, and runs of different PRs run in parallel.
   for a busy VM pool, the claim's TTL and the progress shown in step `AcquireVMCluster` are the
   service's: see weka-k8s-testing's README, [Running on a fresh VM cluster](https://github.com/weka/weka-k8s-testing#running-on-a-fresh-vm-cluster-kubecontext-vm).
   The service never locks `vm` itself, so runs of different PRs each get their own VMs and run in
-  parallel. The job waits up to 3 h for the execution, and its limit is 5 h.
+  parallel. The job waits up to 200 min for the execution (VM claim, bring-up and test), and its limit is 5 h.
 - Afterwards, if the job failed or was cancelled, it stops a still-running execution; when the reply to
   its create request was lost, it finds the execution by the tag `[ds-<run id>-<attempt>]` in its comment.
 - A new push cancels the PR's previous run, which stops its remote execution and releases its VMs.
