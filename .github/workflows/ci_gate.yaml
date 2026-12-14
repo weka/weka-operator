@@ -361,6 +361,20 @@ jobs:
             echo "operator_helm_image_repo=${operator_helm_image%:*}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Report the failed build to the Slack thread
+        # The test jobs, and with them their Slack reporters, are skipped when this job fails.
+        if: failure()
+        continue-on-error: true  # a notification is never a CI verdict
+        uses: ./operator/.github/actions/slack-ci-thread
+        with:
+          mode: reply
+          bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          channel: ${{ vars.SLACK_CHANNEL_ID }}
+          thread-ts: ${{ needs.gate.outputs.slack_ts }}
+          text: |-
+            :x: *operator build failed*: upgrade-extended and clients-only did not run
+            *<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|GitHub Actions Run>*
+
   upgrade_extended_test:
     needs: [gate, publish_operator]
     if: |
@@ -535,7 +549,7 @@ jobs:
             if grep -q CONTEXT_IN_USE <<< "$out"; then
               echo "taken by another run meanwhile (409 CONTEXT_IN_USE), waiting again"
               sleep 30
-            elif grep -qE 'found 0|not \\"Ready\\"|no join IPs' <<< "$out"; then
+            elif grep -q BACKEND_EXECUTION_ERROR <<< "$out" && grep -qE 'found 0|not \\"Ready\\"|no join IPs' <<< "$out"; then
               echo "[$(date -u '+%H:%M:%S')] backend not usable yet, retrying in 2 min: $(grep -o '"error":"[^}]*' <<< "$out")"
               sleep 120
             else
