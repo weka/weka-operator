@@ -679,7 +679,7 @@ rbac:
   namespaces: []
 
 csi:
-  # -- DEPRECATED: set `csi.installationEnabled` in the configuration WekaPolicy instead. Install the embedded CSI driver; used only when the policy does not set it.
+  # -- Install the embedded CSI driver and its RBAC. The configuration WekaPolicy field `csi.installationEnabled` overrides this at runtime; turning CSI on through the policy requires this value to be true at install.
   # @section -- CSI
   installationEnabled: true
   # -- SELinux support mode for the embedded CSI driver: "auto" (enabled when node discovery finds a node with SELinux enabled; those nodes need the Weka SELinux policy, which the chart installs on OpenShift, otherwise mounts fail; clients spanning SELinux and non-SELinux nodes should set "enforced" or "off" explicitly),
