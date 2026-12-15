@@ -69,6 +69,8 @@ var (
 		// degraded-but-working outcome — two sizing regimes would fight over the same drives. The two
 		// switches the operator can actually carry over are allowlisted in the validator itself.
 		"cluster_sizing_mode_flip": {Strict: Error, Relaxed: Error},
+		// Warn: lowering a count is legal and is the step before deleting the surplus containers by hand.
+		"cluster_role_count_decrease": {Strict: Warn, Relaxed: Warn},
 	}
 	wekaContainerUpdateDefaults = map[string]PolicyDefaults{
 		"container_cores_decrease": {Strict: Error, Relaxed: Error},

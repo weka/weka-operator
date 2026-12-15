@@ -117,6 +117,12 @@ Before deleting the next pod, wait until the container's `Outdated` clears and `
 - Without a spare signed drive on any drive node, the compute part of a combined `computeCores` + `numDrives` edit never applies.
 - `DriveCapacityResourceShortfall` and `DrivesAddingError` repeat every minute until each drive pod is recreated. They are expected and stop on their own.
 
+## Lowering a container count
+
+The operator never scales down: lowering a `dynamicTemplate` container count leaves the existing containers running. Admission warns (`cluster_role_count_decrease`; for S3, NFS, SMB-W and data-services only once the cluster is formed, since those containers are created after formation), and for NFS, SMB-W and data-services the WekaCluster also emits a `ContainersAboveDesired` event saying how many to delete. To shrink, delete WekaContainers of the role until the new count remain; the operator removes them from Weka and does not recreate them. Deleting a drive container starts a data rebuild.
+
+`0` on `computeContainers` or `driveContainers` means the form-cluster minimum (5 by default, 3 with `ALLOW_SINGLE_PARITY`). Setting both to `0` switches the sizing mode: see [Mode flips](../deployment/act-as-daemonset.md#mode-flips).
+
 ## Related documentation
 
 - [pod-rotation.md](pod-rotation.md): rotation flow, health check, pausing and releasing a stuck rotation

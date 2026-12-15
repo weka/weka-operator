@@ -1010,6 +1010,12 @@ admissionPolicies:
   #   # else to keep the current mode.
   #   cluster_sizing_mode_flip:             default  # strict: error  | relaxed: error
   #
+  #   # Lowering a spec.dynamicTemplate container count (computeContainers, driveContainers,
+  #   # s3Containers, nfsContainers, smbwContainers, dataServicesContainers) does not remove
+  #   # containers: the operator never scales down. Delete the surplus WekaContainers by hand.
+  #   # The s3/nfs/smbw/dataServices counts are checked only once the cluster is formed.
+  #   cluster_role_count_decrease:          default  # strict: warn   | relaxed: warn
+  #
   #   # Decreasing spec.numCores (or spec.dataServicesConfig.dataServicesFeCores)
   #   # on a WekaContainer is denied for the same reason. spec.extraCores is not
   #   # checked: it is never handed to weka, so shrinking it only narrows the
