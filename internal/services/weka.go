@@ -1724,37 +1724,14 @@ func (c *CliWekaService) EnsureNfsIpRanges(ctx context.Context, interfaceGroupNa
 	}
 
 	currentIps := interfaceGroups[0].Ips
-	if currentIps == nil {
-		currentIps = []string{}
-	}
 
-	// Expand target IP ranges to individual IPs
-	targetIps, err := util.ExpandIpRanges(targetIpRanges)
+	rangesToAdd, rangesToRemove, err := util.IpRangesDiff(currentIps, targetIpRanges)
 	if err != nil {
-		logger.SetError(err, "Failed to expand target IP ranges", "ipRanges", targetIpRanges)
+		logger.SetError(err, "Failed to diff NFS interface group IP ranges", "current", currentIps, "ipRanges", targetIpRanges)
 		return err
 	}
 
-	// Calculate what needs to be added and removed
-	toAdd := diffStringSlices(targetIps, currentIps)
-	toRemove := diffStringSlices(currentIps, targetIps)
-
-	logger.Info("IP range reconciliation", "current", currentIps, "target", targetIps, "toAdd", toAdd, "toRemove", toRemove)
-
-	// Aggregate IPs into ranges to reduce API calls
-	rangesToRemove, err := util.AggregateIpsToRanges(toRemove)
-	if err != nil {
-		logger.SetError(err, "Failed to aggregate IPs to remove into ranges")
-		return err
-	}
-
-	rangesToAdd, err := util.AggregateIpsToRanges(toAdd)
-	if err != nil {
-		logger.SetError(err, "Failed to aggregate IPs to add into ranges")
-		return err
-	}
-
-	logger.Info("Aggregated IP operations", "rangesToAdd", rangesToAdd, "rangesToRemove", rangesToRemove)
+	logger.Info("IP range reconciliation", "current", currentIps, "target", targetIpRanges, "rangesToAdd", rangesToAdd, "rangesToRemove", rangesToRemove)
 
 	// IMPORTANT: Add new IP ranges BEFORE removing old ones to avoid deadlock/service interruption
 	for _, ipRange := range rangesToAdd {

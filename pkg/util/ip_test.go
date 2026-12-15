@@ -2,46 +2,46 @@ package util
 
 import (
 	"net"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestExpandIpRanges(t *testing.T) {
+func TestIpRangesDiff(t *testing.T) {
 	cases := []struct {
-		name    string
-		in      []string
-		want    []string
-		wantErr bool
+		name            string
+		current, target []string
+		toAdd, toRemove []string
+		wantErr         bool
 	}{
-		{name: "empty", in: nil, want: nil},
-		{name: "single", in: []string{"10.0.0.1"}, want: []string{"10.0.0.1"}},
-		{name: "full range", in: []string{"10.0.0.1-10.0.0.3"}, want: []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}},
-		{name: "short form", in: []string{"10.0.0.254-255"}, want: []string{"10.0.0.254", "10.0.0.255"}},
-		{name: "same start and end", in: []string{"10.0.0.1-10.0.0.1"}, want: []string{"10.0.0.1"}},
-		{name: "whitespace", in: []string{" 10.0.0.1 - 10.0.0.2 "}, want: []string{"10.0.0.1", "10.0.0.2"}},
-		{name: "ipv6 single", in: []string{"2001:db8::1"}, want: []string{"2001:db8::1"}},
-		{name: "ipv6 range", in: []string{"2001:db8::1-2001:db8::3"}, want: []string{"2001:db8::1", "2001:db8::2", "2001:db8::3"}},
-		{name: "multiple entries", in: []string{"10.0.0.1", "10.0.1.1-10.0.1.2"}, want: []string{"10.0.0.1", "10.0.1.1", "10.0.1.2"}},
-		{name: "not an ip", in: []string{"foo"}, wantErr: true},
-		{name: "octet above 255", in: []string{"10.0.0.256"}, wantErr: true},
-		{name: "invalid start", in: []string{"foo-10.0.0.2"}, wantErr: true},
-		{name: "invalid end", in: []string{"10.0.0.1-foo"}, wantErr: true},
-		{name: "short form octet above 255", in: []string{"10.0.0.1-256"}, wantErr: true},
-		{name: "reversed", in: []string{"10.0.0.5-10.0.0.1"}, wantErr: true},
-		{name: "reversed short form", in: []string{"10.0.0.5-1"}, wantErr: true},
-		{name: "empty entry", in: []string{""}, wantErr: true},
-		{name: "ipv6 short form not supported", in: []string{"2001:db8::1-4"}, wantErr: true},
-		{name: "second entry invalid", in: []string{"10.0.0.1", "bad"}, wantErr: true},
+		{name: "same start and end", target: []string{"10.0.0.1-10.0.0.1"}, toAdd: []string{"10.0.0.1"}},
+		{name: "whitespace", target: []string{" 10.0.0.1 - 10.0.0.2 "}, toAdd: []string{"10.0.0.1-2"}},
+		{name: "ipv6 whole space minus one", current: []string{"::1"}, target: []string{"::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			toAdd: []string{"::", "::2-::fffe:ffff:ffff", "0.0.0.0-255.255.255.255", "::1:0:0:0-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"}},
+		{name: "ipv4 end does not merge into ipv6", target: []string{"255.255.255.255", "::1:0:0:0"},
+			toAdd: []string{"255.255.255.255", "::1:0:0:0"}},
+		{name: "ipv4-mapped boundary does not mix families", current: []string{"::fffe:ffff:ffff"}, target: []string{"::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			toAdd: []string{"::-::fffe:ffff:fffe", "0.0.0.0-255.255.255.255", "::1:0:0:0-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"}},
+		{name: "ipv6 range covers ipv4 address", current: []string{"10.0.0.1"}, target: []string{"::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			toAdd: []string{"::-::fffe:ffff:ffff", "0.0.0.0-10.0.0.0", "10.0.0.2-255.255.255.255", "::1:0:0:0-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"}},
+		{name: "ipv6 address after the ipv4-mapped block is not re-added", current: []string{"::fffe:ffff:ffff", "::1:0:0:5"}, target: []string{"::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+			toAdd: []string{"::-::fffe:ffff:fffe", "0.0.0.0-255.255.255.255", "::1:0:0:0-::1:0:0:4", "::1:0:0:6-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"}},
+		{name: "current not an ip", current: []string{"foo"}, wantErr: true},
+		{name: "not an ip", target: []string{"foo"}, wantErr: true},
+		{name: "short form octet above 255", target: []string{"10.0.0.1-256"}, wantErr: true},
+		{name: "reversed", target: []string{"10.0.0.5-10.0.0.1"}, wantErr: true},
+		{name: "empty entry", target: []string{""}, wantErr: true},
+		{name: "ipv6 short form not supported", target: []string{"2001:db8::1-4"}, wantErr: true},
+		{name: "second entry invalid", target: []string{"10.0.0.1", "bad"}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ExpandIpRanges(tc.in)
+			toAdd, toRemove, err := IpRangesDiff(tc.current, tc.target)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}
-			if !tc.wantErr && !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
+			if !tc.wantErr && (!slices.Equal(toAdd, tc.toAdd) || !slices.Equal(toRemove, tc.toRemove)) {
+				t.Fatalf("got add %q remove %q, want add %q remove %q", toAdd, toRemove, tc.toAdd, tc.toRemove)
 			}
 		})
 	}
@@ -157,5 +157,31 @@ func TestIpRangesOverlap(t *testing.T) {
 		if got := IpRangesOverlap(bs, be, as, ae); got != tc.want {
 			t.Errorf("%s vs %s (swapped): got %v want %v", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// Sparse inputs: no two addresses merge, so every interval is a single IP. Exercises the cursor across
+// many intervals on both sides.
+func TestIpRangesDiffSparse(t *testing.T) {
+	ip := func(i int) string { return net.IPv4(10, 1, byte(i>>8), byte(i)).String() }
+	var current, target, wantAdd, wantRemove []string
+	for i := 0; i < 20000; i += 2 {
+		current = append(current, ip(i))
+		switch {
+		case i%1000 == 0:
+			wantRemove = append(wantRemove, ip(i))
+		case i%1000 == 500:
+			target = append(target, ip(i), ip(i+1))
+			wantAdd = append(wantAdd, ip(i+1))
+		default:
+			target = append(target, ip(i))
+		}
+	}
+	toAdd, toRemove, err := IpRangesDiff(current, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(toAdd, wantAdd) || !slices.Equal(toRemove, wantRemove) {
+		t.Errorf("toAdd = %v (want %v), toRemove = %v (want %v)", toAdd, wantAdd, toRemove, wantRemove)
 	}
 }
