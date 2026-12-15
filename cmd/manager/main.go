@@ -570,9 +570,9 @@ func setupWebhook(ctx context.Context, mgr ctrl.Manager, admissionEnabled bool, 
 	// Bound startup so a slow API server can't extend the failurePolicy=Fail
 	// write-block window on every restart.
 	setupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	if err := webhookMgr.EnsureCertificates(setupCtx); err != nil {
+	if err := webhookMgr.Prepare(setupCtx); err != nil {
 		cancel()
-		logger.Error(err, "Failed to ensure webhook certificates")
+		logger.Error(err, "Failed to prepare webhook")
 		os.Exit(1)
 	}
 	cancel()
