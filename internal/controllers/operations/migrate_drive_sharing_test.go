@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
+	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
@@ -63,7 +64,7 @@ func migrationCluster() *weka.WekaCluster {
 			Annotations: map[string]string{consts.AnnotationSizingModeMigration: consts.SizingModeMigrationDriveSharing},
 		},
 		Spec: weka.WekaClusterSpec{
-			Dynamic: &weka.WekaClusterTemplate{DriveContainers: 2, ContainerCapacity: 1000},
+			Dynamic: &weka.WekaClusterTemplate{DriveContainers: 2, ContainerCapacity: 1000, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 1}},
 		},
 	}
 }
@@ -165,6 +166,85 @@ func TestPlanParksUntilTheSpecIsFlippedAndAnnotated(t *testing.T) {
 			t.Errorf("results.Err = %q, want it to reject clusterCapacity as a target", op.results.Err)
 		}
 	})
+}
+
+// Migration re-signs only the migrated container's drives, so the TLC/QLC split must be explicit
+// and each type's share must reach the allocator's per-core minimum.
+// The split check guards only the first drain: a campaign already under way keeps going after a spec edit.
+func TestRequireDriveTypesSplitWithoutPerTypeMinimum(t *testing.T) {
+	enforce := config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore
+	config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore = false
+	t.Cleanup(func() { config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore = enforce })
+
+	// 3 x 384 GiB fits in total, but 500 GiB TLC + 700 GiB QLC yields only two whole drives.
+	template := weka.WekaClusterTemplate{ContainerCapacity: 1200, DriveCores: 3, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 5, Qlc: 7}}
+	err := requireDriveTypesSplit(migrationTestCluster, &template)
+	if err == nil || !strings.Contains(err.Error(), "3 drive cores a virtual drive of at least 384 GiB each") {
+		t.Fatalf("error = %v, want the drive-count shortfall", err)
+	}
+}
+
+func TestRequireMigrationSpecSkipsTheSplitCheckOnceACampaignStarted(t *testing.T) {
+	op := newMigrationOp(t, newMigrationFakeClient(t), &weka.WekaManualOperation{}, nil)
+	cluster := migrationCluster()
+	cluster.Spec.Dynamic.DriveTypesRatio = nil
+	if err := op.requireMigrationSpec(cluster); err == nil {
+		t.Fatal("expected the missing ratio to be refused before the first drain")
+	}
+	op.results.Containers = []MigrateToDriveSharingContainerState{
+		{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhaseInFlight},
+		{Node: migrationTestNode, Container: "drive-1", Phase: CampaignPhasePending},
+	}
+	if err := op.requireMigrationSpec(cluster); err != nil {
+		t.Fatalf("in-flight campaign refused: %v", err)
+	}
+}
+
+func TestRequireDriveTypesSplit(t *testing.T) {
+	enforce := config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore
+	config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore = true
+	t.Cleanup(func() { config.Config.DriveSharing.EnforceMinDrivesPerTypePerCore = enforce })
+
+	minPerType := 2 * capacityplanner.MinChunkSizeGiB // two drive cores
+	for _, tc := range []struct {
+		name     string
+		template weka.WekaClusterTemplate
+		wantErr  []string
+	}{
+		{name: "containerCapacity without a ratio",
+			template: weka.WekaClusterTemplate{ContainerCapacity: 4000},
+			wantErr:  []string{"spec.dynamicTemplate.driveTypesRatio", "{tlc: 1, qlc: 0}"}},
+		{name: "explicit TLC-only ratio",
+			template: weka.WekaClusterTemplate{ContainerCapacity: 4000, DriveCores: 2, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 1}}},
+		{name: "numDrives sizing needs no ratio",
+			template: weka.WekaClusterTemplate{NumDrives: 2, DriveCapacity: 1000, DriveCores: 2}},
+		{name: "QLC share below the per-core minimum",
+			template: weka.WekaClusterTemplate{ContainerCapacity: 4 * (minPerType - 1), DriveCores: 2, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 3, Qlc: 1}},
+			wantErr:  []string{"QLC", fmt.Sprintf("%d GiB that 2 drive cores", minPerType)}},
+		{name: "QLC share at the per-core minimum",
+			template: weka.WekaClusterTemplate{ContainerCapacity: 4 * minPerType, DriveCores: 2, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 3, Qlc: 1}}},
+		{name: "driveCores unset uses the derived cores",
+			template: weka.WekaClusterTemplate{ContainerCapacity: 1024, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 3, Qlc: 1}},
+			wantErr:  []string{"QLC 256 GiB"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := requireDriveTypesSplit(migrationTestCluster, &tc.template)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
 }
 
 // A nodeSelector that matches no node must park with a message naming the selector as the cause,
@@ -517,7 +597,7 @@ func TestPlanWarnsOnceOnACapacityRefusalAfterAnEarlierPark(t *testing.T) {
 		2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB}
 	containers, drives := joinedDriveContainers(sizes...)
 	cluster := migrationCluster()
-	cluster.Spec.Dynamic = &weka.WekaClusterTemplate{DriveContainers: 6, ContainerCapacity: 1024}
+	cluster.Spec.Dynamic = &weka.WekaClusterTemplate{DriveContainers: 6, ContainerCapacity: 1024, DriveTypesRatio: &weka.DriveTypesRatio{Tlc: 1}}
 	recorder := events.NewFakeRecorder(20)
 	op := newMigrationOp(t, newMigrationFakeClient(t, cluster, migrationNode(nil)), &weka.WekaManualOperation{}, containers)
 	op.recorder = recorder
@@ -868,6 +948,48 @@ func TestAdvanceRejoiningParksUntilTheReplacementIsReady(t *testing.T) {
 	}
 	if !strings.Contains(op.results.Containers[0].Reason, "virtual drives") {
 		t.Errorf("reason = %q, want it to name the missing virtual drives", op.results.Containers[0].Reason)
+	}
+}
+
+// A replacement Pending for lack of a drive type names that type and the need, so the admin knows
+// which drives to sign shared; with enough of each type the generic status reason stays.
+func TestAdvanceRejoiningNamesTheMissingDriveType(t *testing.T) {
+	withOperatorNamespace(t, migrationTestNamespace)
+
+	for _, tc := range []struct {
+		name       string
+		qlcOffered int64
+		want       string
+	}{
+		{name: "no shared QLC on the node", qlcOffered: 0, want: "offers 0 GiB shared QLC, but the replacement drive container needs 334 GiB"},
+		{name: "enough shared QLC", qlcOffered: 334, want: "waiting for the cluster controller to place"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// An unschedulable replacement never gets a node affinity, so the operation cannot see it.
+			pending := weka.WekaContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: "drive-9", Namespace: migrationTestNamespace},
+				Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive, ContainerCapacity: 1000},
+				Status:     weka.WekaContainerStatus{Status: weka.PodNotRunning},
+			}
+			node := migrationNode(nil)
+			node.Status.Allocatable = corev1.ResourceList{
+				consts.ResourceSharedDrivesCapacity:     *resource.NewQuantity(1000, resource.DecimalSI),
+				consts.ResourcesSharedDrivesCapacityQLC: *resource.NewQuantity(tc.qlcOffered, resource.DecimalSI),
+			}
+			cluster := migrationCluster()
+			cluster.Spec.Dynamic.DriveTypesRatio = &weka.DriveTypesRatio{Tlc: 2, Qlc: 1}
+			op := newMigrationOp(t, newMigrationFakeClient(t, cluster, node), &weka.WekaManualOperation{}, []weka.WekaContainer{pending})
+			op.cluster = cluster
+			op.results.Containers = []MigrateToDriveSharingContainerState{{
+				Node: migrationTestNode, Container: "drive-0",
+				Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
+			}}
+
+			asMigrationWaitError(t, op.advanceInFlight(context.Background(), 0))
+			if reason := op.results.Containers[0].Reason; !strings.Contains(reason, tc.want) {
+				t.Errorf("reason = %q, want it to contain %q", reason, tc.want)
+			}
+		})
 	}
 }
 

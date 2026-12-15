@@ -43,7 +43,7 @@ func QlcDriveCores(qlcGiB int, cons *CapacityConstraints) int {
 // MinCapacityShortfall is the allocator's minimum for a new drive container: numCores virtual drives of at
 // least cons.MinChunkSizeGiB each — per active type under cons.EnforceMinDrivesPerTypePerCore, else in total.
 // It returns which part is short ("TLC", "QLC", "total", or "drives" when the total is enough but the per-type
-// split yields fewer than numCores drives; empty when none) and the GiB numCores drives need.
+// split yields fewer than numCores drives or none of a type the container holds; empty when none) and the GiB numCores drives need.
 func MinCapacityShortfall(tlcGiB, qlcGiB, numCores int, cons *CapacityConstraints) (binding string, neededGiB int) {
 	needed := numCores * cons.MinChunkSizeGiB
 	switch {
@@ -51,8 +51,10 @@ func MinCapacityShortfall(tlcGiB, qlcGiB, numCores int, cons *CapacityConstraint
 		if tlcGiB+qlcGiB < needed {
 			return "total", needed
 		}
-		// A drive never mixes types, so each type's remainder below MinChunkSizeGiB yields no drive.
-		if tlcGiB/cons.MinChunkSizeGiB+qlcGiB/cons.MinChunkSizeGiB < numCores {
+		// A drive never mixes types, so each type's remainder below MinChunkSizeGiB yields no drive, and
+		// the allocator gives every type the container holds at least one drive.
+		tlcDrives, qlcDrives := tlcGiB/cons.MinChunkSizeGiB, qlcGiB/cons.MinChunkSizeGiB
+		if tlcDrives+qlcDrives < numCores || (tlcGiB > 0 && tlcDrives == 0) || (qlcGiB > 0 && qlcDrives == 0) {
 			return "drives", needed
 		}
 	case tlcGiB > 0 && tlcGiB < needed:
