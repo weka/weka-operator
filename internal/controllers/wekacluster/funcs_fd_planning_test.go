@@ -2,20 +2,27 @@ package wekacluster
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/weka/go-steps-engine/lifecycle"
 	"github.com/weka/go-steps-engine/throttling"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
+	"github.com/weka/weka-operator/internal/capacityplanner/inventory"
 	globalconfig "github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
+	"github.com/weka/weka-operator/internal/controllers/operations"
+	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 )
 
 const tib = 1024 // GiB per TiB
@@ -783,5 +790,50 @@ func TestClusterCapacityEventSurfaceUnchanged(t *testing.T) {
 	if clusterCapacityReasons != 6 {
 		t.Errorf("clusterCapacity has %d reasons, want its historical 6 (Planned, Infeasible, Deferred, Shrink, "+
 			"OverProvisioned, HeterogeneousGrowth)", clusterCapacityReasons)
+	}
+}
+
+type fakeManagerWithScheme struct{ fakeManagerWithClient }
+
+func (f fakeManagerWithScheme) GetScheme() *runtime.Scheme { return f.c.Scheme() }
+
+// A proxy version still being fetched defers planning.
+func TestProxyPlacementSkipsDefersWhileAProxyVersionIsFetched(t *testing.T) {
+	const ns, proxyImage = "weka-operator-system", "proxy-img-unfetched"
+	prevNs := globalconfig.Config.OperatorPodNamespace
+	globalconfig.Config.OperatorPodNamespace = ns
+	t.Cleanup(func() { globalconfig.Config.OperatorPodNamespace = prevNs })
+	cluster := &weka.WekaCluster{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "c"}, Spec: weka.WekaClusterSpec{Image: "cluster-img-v2"}}
+	if err := services.SetFeatureFlags(context.Background(), cluster.Spec.Image, &domain.FeatureFlags{SsdProxyVidLabelAdd: true}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &weka.WekaContainer{
+		ObjectMeta: metav1.ObjectMeta{Name: "proxy", Namespace: ns, Labels: map[string]string{domain.WekaLabelMode: weka.WekaContainerModeSSDProxy}},
+		Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeSSDProxy, NodeAffinity: "n1"},
+		Status:     weka.WekaContainerStatus{LastAppliedImage: proxyImage},
+	}
+	// An existing ad-hoc container means the flags are being fetched.
+	adhoc := &weka.WekaContainer{ObjectMeta: metav1.ObjectMeta{Name: operations.GetFeatureFlagsAdhocContainerName(proxyImage), Namespace: ns}}
+
+	r := &wekaClusterReconcilerLoop{cluster: cluster, Manager: fakeManagerWithScheme{fakeManagerWithClient{c: newFakeClient(t, proxy, adhoc)}}}
+	_, err := r.proxyPlacementSkips(context.Background())
+	var wait *lifecycle.WaitError
+	if !errors.As(err, &wait) {
+		t.Fatalf("err = %v, want a WaitError while the proxy version is fetched", err)
+	}
+}
+
+func TestV1ProxySkipSummary(t *testing.T) {
+	v1 := inventory.ProxyVersionMismatch(false, true)
+	if got := v1ProxySkipSummary(map[string]string{"n1": "ssdproxy is being deleted", "n2": inventory.ProxyVersionMismatch(true, false)}); got != "" {
+		t.Errorf("summary = %q, want none without a v1 proxy under a v2 image", got)
+	}
+	skips := map[string]string{"x": "ssdproxy is being deleted"}
+	for _, n := range []string{"n6", "n2", "n4", "n1", "n5", "n3"} {
+		skips[n] = v1
+	}
+	want := "; 6 nodes skipped: ssdproxy v1, run migrate-to-ssdproxy-v2 first (n1, n2, n3, n4, n5, ...)"
+	if got := v1ProxySkipSummary(skips); got != want {
+		t.Errorf("summary = %q, want %q", got, want)
 	}
 }

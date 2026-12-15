@@ -28,23 +28,12 @@ import (
 )
 
 const (
-	rotateSsdProxyWaitDuration = 15 * time.Second
-
-	// Two independent warning signals: "blocked" (Pending, gate refused — zero tenant impact) warns
-	// later and repeats less often than "stuck" (InFlight, already disrupted).
-	rotateSsdProxyBlockedWarnThreshold = 15 * time.Minute
-	rotateSsdProxyBlockedWarnRepeat    = 30 * time.Minute
-	rotateSsdProxyStuckWarnThreshold   = 5 * time.Minute
-	rotateSsdProxyStuckWarnRepeat      = 10 * time.Minute
-	// Must stay wider than rotateSsdProxyWaitDuration or a reconcile tick can step over the boundary.
-	rotateSsdProxyParkedWarnWindow = 30 * time.Second
-
 	rotateSsdProxyEventReasonStarted          = "SsdProxyRotationStarted"
 	rotateSsdProxyEventReasonBlocked          = "SsdProxyRotationBlocked"
 	rotateSsdProxyEventReasonStalled          = "SsdProxyRotationStalled"
 	rotateSsdProxyEventReasonNodeComplete     = "SsdProxyRotationNodeComplete"
 	rotateSsdProxyEventReasonCampaignComplete = "SsdProxyRotationCampaignComplete"
-	rotateSsdProxyReadyInternalStatus         = "READY"
+	ssdProxyReadyInternalStatus               = "READY"
 )
 
 // RotateSsdProxyOperation rolls a new ssdproxy image across every targeted node, one at a time,
@@ -52,27 +41,17 @@ const (
 // phase, no per-node timeout: a stuck node parks indefinitely rather than failing the campaign. See
 // doc/operator/operations/rotate-ssdproxy.md for the full design.
 type RotateSsdProxyOperation struct {
-	mgr         ctrl.Manager
+	Campaign
 	client      client.Client
 	kubeService kubernetes.KubeService
 	execSvc     exec.ExecService
 	payload     *weka.RotateSsdProxyPayload
-	ownerRef    client.Object
-	recorder    events.EventRecorder
 
 	// gate defaults to EvaluateNodeDisruption; injectable for tests, since the real gate needs a live
 	// Secret + HTTP call and is unreachable through controller-runtime fakes. See evaluateGate.
 	gate func(ctx context.Context, mgr ctrl.Manager, execSvc exec.ExecService, node weka.NodeName, proxy *weka.WekaContainer) ([]ClusterVerdict, error)
 
 	results RotateSsdProxyResult
-
-	// progressCallback persists the current result without completing; required since this operation
-	// parks rather than finishing on every non-terminal step.
-	progressCallback lifecycle.StepFunc
-	// successCallback writes the final result and marks the owner Done.
-	successCallback lifecycle.StepFunc
-	// failureCallback writes the current result and marks the owner Failed, for terminal errors.
-	failureCallback lifecycle.StepFunc
 }
 
 // NewRotateSsdProxyOperation builds the rotate-ssdproxy operation. execSvc is required by the L2
@@ -92,17 +71,19 @@ func NewRotateSsdProxyOperation(
 		payload = &weka.RotateSsdProxyPayload{}
 	}
 	return &RotateSsdProxyOperation{
-		mgr:              mgr,
-		client:           kclient,
-		kubeService:      kubernetes.NewKubeService(kclient),
-		execSvc:          execSvc,
-		payload:          payload,
-		ownerRef:         ownerRef,
-		recorder:         recorder,
-		gate:             EvaluateNodeDisruption,
-		progressCallback: progressCallback,
-		successCallback:  successCallback,
-		failureCallback:  failureCallback,
+		Campaign: Campaign{
+			mgr:              mgr,
+			ownerRef:         ownerRef,
+			recorder:         recorder,
+			progressCallback: progressCallback,
+			successCallback:  successCallback,
+			failureCallback:  failureCallback,
+		},
+		client:      kclient,
+		kubeService: kubernetes.NewKubeService(kclient),
+		execSvc:     execSvc,
+		payload:     payload,
+		gate:        EvaluateNodeDisruption,
 	}
 }
 
@@ -114,23 +95,7 @@ func (o *RotateSsdProxyOperation) AsStep() lifecycle.Step {
 }
 
 func (o *RotateSsdProxyOperation) GetSteps() []lifecycle.Step {
-	return []lifecycle.Step{
-		// Skip re-entering the state machine once the owner is terminal. Without this a Failed
-		// campaign would re-enter Plan -> failTerminally every ~15s forever.
-		&lifecycle.SimpleStep{
-			Name:            "SkipIfTerminal",
-			Run:             func(context.Context) error { return nil },
-			Predicates:      lifecycle.Predicates{func() bool { return ownerDone(o.ownerRef) || ownerFailed(o.ownerRef) }},
-			FinishOnSuccess: true,
-		},
-		&lifecycle.SimpleStep{Name: "Plan", Run: o.Plan},
-		&lifecycle.SimpleStep{Name: "AdvanceOne", Run: o.AdvanceOne},
-		&lifecycle.SimpleStep{
-			Name:       "Finalize",
-			Run:        o.finalize,
-			Predicates: lifecycle.Predicates{func() bool { return o.successCallback != nil }},
-		},
-	}
+	return o.Steps(o.Plan, o.AdvanceOne, o.finalize)
 }
 
 // finalize emits the campaign-completion event, then delegates to successCallback (owner-status
@@ -182,12 +147,6 @@ func (o *RotateSsdProxyOperation) Plan(ctx context.Context) error {
 	}
 	o.results.TargetImage = targetImage
 
-	// Transient failures (another campaign running, listing blip) park instead of failing the owner,
-	// since onProgress never clears Failed once set.
-	if err := o.refuseIfAnotherCampaignRunning(ctx); err != nil {
-		return o.waitWithPersistedErr(ctx, err)
-	}
-
 	targets, err := resolveTargetProxies(ctx, o.kubeService, o.payload.NodeSelector)
 	if err != nil {
 		return o.waitWithPersistedErr(ctx, err)
@@ -207,12 +166,29 @@ func (o *RotateSsdProxyOperation) Plan(ctx context.Context) error {
 	}
 
 	nodes, dropped := mergeCampaignNodes(previousNodes, targets, targetImage)
+
+	// Both guards only stop a new node from starting: failing with a node in flight would strand it
+	// mid-rotation. They are judged on the merged list, which AdvanceOne uses next in this reconcile, so a
+	// dropped in-flight node cannot let a new one start unchecked. Transient failures (another campaign
+	// running, listing blip) park instead of failing the owner, since onProgress never clears Failed once set.
+	if indexOfPhase(nodes, CampaignPhaseInFlight) < 0 {
+		if err := refuseIfCampaignRunning(ctx, o.mgr, o.ownerRef); err != nil {
+			return o.waitWithPersistedErr(ctx, err)
+		}
+		refusal, err := o.refuseSsdProxyVersionChange(ctx, targets, targetImage)
+		if err != nil {
+			return o.waitWithPersistedErr(ctx, err)
+		}
+		if refusal != nil {
+			return o.failTerminally(ctx, refusal)
+		}
+	}
 	// dropped is already filtered to non-Pending nodes. Additionally event InFlight/Done drops — the
 	// two phases where a silent drop would hide a still-disrupted or already-rotated node.
 	for _, n := range dropped {
 		logger.Info("Ssdproxy rotation: node dropped from campaign, proxy no longer targeted",
 			"node", n.Node, "phase", n.Phase, "proxy", n.ProxyName)
-		if n.Phase == RotateSsdProxyPhaseInFlight || n.Phase == RotateSsdProxyPhaseDone {
+		if n.Phase == CampaignPhaseInFlight || n.Phase == CampaignPhaseDone {
 			util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, rotateSsdProxyEventReasonStalled, consts.ActionRotateSsdProxy,
 				fmt.Sprintf("Node %s (phase %s) dropped from the ssdproxy rotation campaign: its proxy is no longer targeted",
 					n.Node, n.Phase))
@@ -260,43 +236,53 @@ func resolveTargetImage(payloadImage, overrideImage string) string {
 	return overrideImage
 }
 
-// refuseIfAnotherCampaignRunning enforces cross-campaign exclusion: at most one non-terminal
-// rotate-ssdproxy WekaManualOperation may exist. Refuses both rather than picking a winner — see
-// doc/operator/operations/rotate-ssdproxy.md for why.
-func (o *RotateSsdProxyOperation) refuseIfAnotherCampaignRunning(ctx context.Context) error {
-	selfOwner, ok := o.ownerRef.(*weka.WekaManualOperation)
-	if !ok {
-		// rotate-ssdproxy is WekaManualOperation-only by design (see the CRD's action enum); unreachable.
-		return nil
-	}
-
-	// Uncached read: a second campaign created moments ago must never be missed due to cache lag,
-	// mirroring buildClaimedSet/buildLiveClusterGUIDs in stale_virtual_drives.go.
-	var list weka.WekaManualOperationList
-	if err := o.mgr.GetAPIReader().List(ctx, &list); err != nil {
-		return errors.Wrap(err, "failed to list WekaManualOperations for cross-campaign exclusion")
-	}
-
-	for i := range list.Items {
-		other := &list.Items[i]
-		if other.UID == selfOwner.UID {
+// refuseSsdProxyVersionChange returns a refusal when the rotation would change a node's ssdproxy
+// version: v1 and v2 do not mix. v1 -> v2 needs an erasing re-sign with every tenant on the node
+// flipping alongside the proxy, which only migrate-to-ssdproxy-v2 does; v2 -> v1 is unsupported. A
+// running image whose flags cannot be read (e.g. no longer pullable) does not block a v1 target, so a
+// broken proxy can still be rotated away; with a v2 target it could be a v1 node, so it is returned as err.
+// A proxy that has not applied an image yet is judged by its spec.image. A
+// WaitError while the running image's flags load is waited on for any target: dropping it would let a
+// v1 target downgrade a v2 proxy.
+func (o *RotateSsdProxyOperation) refuseSsdProxyVersionChange(ctx context.Context, targets []targetProxy, targetImage string) (refusal, err error) {
+	for i := range targets {
+		proxy := &targets[i].container
+		running := proxy.Status.LastAppliedImage
+		if running == targetImage {
 			continue
 		}
-		if other.Spec.Action != weka.WekaManualOperationActionRotateSsdProxy {
+		targetV2, err := ImageHasSsdProxyV2(ctx, o.mgr, ContainerAdhocParams(targetImage, proxy))
+		if err != nil {
+			return nil, err
+		}
+		var runningV2 bool
+		if running == "" {
+			// Not started yet: it will come up on spec.image, so that decides its version.
+			running = proxy.Spec.Image
+			runningV2, err = ImageHasSsdProxyV2(ctx, o.mgr, ContainerAdhocParams(running, proxy))
+		} else {
+			runningV2, err = ProxyRunsSsdProxyV2(ctx, o.mgr, proxy)
+		}
+		if errors.As(err, new(*lifecycle.WaitError)) {
+			return nil, err
+		}
+		if err != nil {
+			if targetV2 {
+				return nil, errors.Wrapf(err, "cannot read the ssdproxy version of node %s running %s", targets[i].node, running)
+			}
 			continue
 		}
-		// A terminal (Done/Failed) or deleting campaign is safely ignored; everything else is a
-		// contender, including status "" — a campaign created moments ago, before its first status write.
-		if ownerDone(other) || ownerFailed(other) || other.DeletionTimestamp != nil {
-			continue
+		switch {
+		case targetV2 == runningV2:
+		case targetV2:
+			return fmt.Errorf("rotate-ssdproxy cannot move node %s from ssdproxy v1 (%s) to v2 (%s); use the "+
+				"migrate-to-ssdproxy-v2 operation instead", targets[i].node, running, targetImage), nil
+		default:
+			return fmt.Errorf("rotate-ssdproxy cannot move node %s from ssdproxy v2 (%s) back to v1 (%s); "+
+				"downgrading ssdproxy is unsupported", targets[i].node, running, targetImage), nil
 		}
-		return fmt.Errorf(
-			"another rotate-ssdproxy operation (%s/%s) exists and has not finished; only one may run "+
-				"at a time — delete one of them to continue",
-			other.Namespace, other.Name,
-		)
 	}
-	return nil
+	return nil, nil
 }
 
 // mergeCampaignNodes reconciles prior per-node state against the freshly observed proxy set: new
@@ -318,7 +304,7 @@ func mergeCampaignNodes(previous []RotateSsdProxyNodeState, targets []targetProx
 		if !hadPrior {
 			state = RotateSsdProxyNodeState{
 				Node:  t.node,
-				Phase: RotateSsdProxyPhasePending,
+				Phase: CampaignPhasePending,
 			}
 		}
 		state.ProxyName = t.container.Name
@@ -328,12 +314,12 @@ func mergeCampaignNodes(previous []RotateSsdProxyNodeState, targets []targetProx
 		// set means we patched it and spec.image reflects that from the instant the patch lands, so
 		// leave the phase alone here or InFlight -> Done would be short-circuited before verification.
 		if t.container.Spec.Image == targetImage && state.PreviousImage == "" {
-			state.Phase = RotateSsdProxyPhaseSkipped
+			state.Phase = CampaignPhaseSkipped
 			state.Reason = ""
 			state.BlockedSince = nil
-		} else if state.Phase == RotateSsdProxyPhaseSkipped {
+		} else if state.Phase == CampaignPhaseSkipped {
 			// Skipped is a claim about the current image, unlike Done/InFlight; revert if it drifted off target.
-			state.Phase = RotateSsdProxyPhasePending
+			state.Phase = CampaignPhasePending
 		}
 
 		nodes = append(nodes, state)
@@ -341,23 +327,13 @@ func mergeCampaignNodes(previous []RotateSsdProxyNodeState, targets []targetProx
 
 	// Walk previous (not the map) so dropped is deterministically ordered.
 	for _, n := range previous {
-		if targetedNode[n.Node] || n.Phase == RotateSsdProxyPhasePending {
+		if targetedNode[n.Node] || n.Phase == CampaignPhasePending {
 			continue
 		}
 		dropped = append(dropped, n)
 	}
 
 	return nodes, dropped
-}
-
-func countDoneOrSkipped(nodes []RotateSsdProxyNodeState) int {
-	n := 0
-	for _, node := range nodes {
-		if node.Phase == RotateSsdProxyPhaseDone || node.Phase == RotateSsdProxyPhaseSkipped {
-			n++
-		}
-	}
-	return n
 }
 
 // previousResult parses the previous run's JSON result from the owner status. Best-effort: absent
@@ -386,7 +362,7 @@ func (o *RotateSsdProxyOperation) AdvanceOne(ctx context.Context) error {
 		return errors.New(o.results.Err)
 	}
 
-	if idx := indexOfPhase(o.results.Nodes, RotateSsdProxyPhaseInFlight); idx >= 0 {
+	if idx := indexOfPhase(o.results.Nodes, CampaignPhaseInFlight); idx >= 0 {
 		return o.advanceInFlight(ctx, idx)
 	}
 
@@ -395,11 +371,11 @@ func (o *RotateSsdProxyOperation) AdvanceOne(ctx context.Context) error {
 		if err := o.persist(ctx); err != nil {
 			return err
 		}
-		return lifecycle.NewWaitErrorWithDuration(errors.New("rotation paused"), rotateSsdProxyWaitDuration)
+		return lifecycle.NewWaitErrorWithDuration(errors.New("rotation paused"), campaignWaitDuration)
 	}
 
 	// Nodes are kept sorted by node name by Plan, so "first Pending" is deterministic across resumes.
-	idx := indexOfPhase(o.results.Nodes, RotateSsdProxyPhasePending)
+	idx := indexOfPhase(o.results.Nodes, CampaignPhasePending)
 	if idx < 0 {
 		// Nothing Pending and nothing InFlight: every node is Done or Skipped.
 		o.results.CurrentNode = ""
@@ -407,15 +383,6 @@ func (o *RotateSsdProxyOperation) AdvanceOne(ctx context.Context) error {
 		return nil
 	}
 	return o.advancePending(ctx, idx)
-}
-
-func indexOfPhase(nodes []RotateSsdProxyNodeState, phase string) int {
-	for i := range nodes {
-		if nodes[i].Phase == phase {
-			return i
-		}
-	}
-	return -1
 }
 
 // advanceInFlight verifies the node at nodes[idx] (which must be InFlight) from live cluster/pod
@@ -444,7 +411,7 @@ func (o *RotateSsdProxyOperation) advanceInFlight(ctx context.Context, idx int) 
 			return persistErr
 		}
 		return lifecycle.NewWaitErrorWithDuration(
-			errors.New("re-applied target image, waiting for pod restart"), rotateSsdProxyWaitDuration)
+			errors.New("re-applied target image, waiting for pod restart"), campaignWaitDuration)
 	}
 
 	// pod == nil is the normal rotation window (see liveProxyAndPod). Must precede verifyNodeComplete,
@@ -464,7 +431,7 @@ func (o *RotateSsdProxyOperation) advanceInFlight(ctx context.Context, idx int) 
 		return o.parkNode(ctx, node)
 	}
 
-	node.Phase = RotateSsdProxyPhaseDone
+	node.Phase = CampaignPhaseDone
 	node.Reason = ""
 	o.results.Blocked = nil
 	o.results.CurrentNode = ""
@@ -479,27 +446,15 @@ func (o *RotateSsdProxyOperation) advanceInFlight(ctx context.Context, idx int) 
 		return err
 	}
 	// WaitError.Err must never be nil: Error() calls w.Err.Error() unconditionally.
-	return lifecycle.NewWaitErrorWithDuration(errors.New("node completed, advancing to next node"), rotateSsdProxyWaitDuration)
+	return lifecycle.NewWaitErrorWithDuration(errors.New("node completed, advancing to next node"), campaignWaitDuration)
 }
 
-func (o *RotateSsdProxyOperation) liveProxy(ctx context.Context, proxyName string) (*weka.WekaContainer, error) {
-	operatorNamespace, err := util.GetPodNamespace()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to get operator namespace")
-	}
-	proxy := &weka.WekaContainer{}
-	if err := o.client.Get(ctx, client.ObjectKey{Name: proxyName, Namespace: operatorNamespace}, proxy); err != nil {
-		return nil, errors.Wrap(err, "failed to get proxy container")
-	}
-	return proxy, nil
-}
-
-// liveProxyAndPod additionally fetches proxyName's pod (pod name == container name, same namespace).
+// liveProxyAndPod fetches proxyName and its pod (pod name == container name, same namespace).
 // A nil pod with a nil error is expected: wekacontainer deletes the pod on an image mismatch and
 // waits to observe its absence before recreating it, so it briefly doesn't exist mid-rotation.
 // Callers must nil-check before use (GetWekaPodContainer panics on nil).
 func (o *RotateSsdProxyOperation) liveProxyAndPod(ctx context.Context, proxyName string) (*weka.WekaContainer, *corev1.Pod, error) {
-	proxy, err := o.liveProxy(ctx, proxyName)
+	proxy, err := getProxy(ctx, o.client, proxyName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -551,8 +506,8 @@ func podAndProxyReady(proxy *weka.WekaContainer, pod *corev1.Pod, targetImage st
 	if proxy.Status.Status != weka.Running {
 		return false, fmt.Sprintf("proxy status is %q, want %q", proxy.Status.Status, weka.Running), nil
 	}
-	if proxy.Status.InternalStatus != rotateSsdProxyReadyInternalStatus {
-		return false, fmt.Sprintf("proxy internal status is %q, want %q", proxy.Status.InternalStatus, rotateSsdProxyReadyInternalStatus), nil
+	if proxy.Status.InternalStatus != ssdProxyReadyInternalStatus {
+		return false, fmt.Sprintf("proxy internal status is %q, want %q", proxy.Status.InternalStatus, ssdProxyReadyInternalStatus), nil
 	}
 	return true, "", nil
 }
@@ -565,7 +520,7 @@ func (o *RotateSsdProxyOperation) advancePending(ctx context.Context, idx int) e
 	logger := instrumentation.CurrentSpanLogger(ctx)
 
 	// Re-read rather than reusing Plan's snapshot: the patch below needs a current resourceVersion.
-	proxy, err := o.liveProxy(ctx, node.ProxyName)
+	proxy, err := getProxy(ctx, o.client, node.ProxyName)
 	if err != nil {
 		return o.parkOnErr(ctx, node, "get proxy container", err)
 	}
@@ -585,7 +540,7 @@ func (o *RotateSsdProxyOperation) advancePending(ctx context.Context, idx int) e
 	node.StartedAt = &now
 	// Cleared here (not left alone): the stuck-timer must measure from StartedAt with no block residue.
 	node.BlockedSince = nil
-	node.Phase = RotateSsdProxyPhaseInFlight
+	node.Phase = CampaignPhaseInFlight
 	node.Reason = ""
 	o.results.Blocked = nil
 
@@ -606,7 +561,7 @@ func (o *RotateSsdProxyOperation) advancePending(ctx context.Context, idx int) e
 
 	// WaitError.Err must never be nil: Error() calls w.Err.Error() unconditionally.
 	return lifecycle.NewWaitErrorWithDuration(
-		errors.New("rotation started, waiting for pod restart and health verification"), rotateSsdProxyWaitDuration)
+		errors.New("rotation started, waiting for pod restart and health verification"), campaignWaitDuration)
 }
 
 // evaluateGate runs the pre-restart gate and records the outcome (node.Reason/o.results.Blocked).
@@ -659,34 +614,9 @@ func (o *RotateSsdProxyOperation) patchProxyImage(ctx context.Context, proxy *we
 	return nil
 }
 
-// parkNode persists the current result and requeues via WaitErrorWithDuration, never marking
-// anything Failed. Stamps BlockedSince the first time a still-Pending node parks (never refreshed,
-// so elapsed keeps one stable origin) and emits a throttled Warning event. Observability only.
+// parkNode parks the node's campaign item. Observability only: see Campaign.parkItem.
 func (o *RotateSsdProxyOperation) parkNode(ctx context.Context, node *RotateSsdProxyNodeState) error {
-	if node.Phase == RotateSsdProxyPhasePending {
-		if node.BlockedSince == nil {
-			now := metav1.Now()
-			node.BlockedSince = &now
-		}
-		o.maybeWarnParked(node, node.BlockedSince, blockedWarnSignal)
-	} else {
-		o.maybeWarnParked(node, node.StartedAt, stuckWarnSignal)
-	}
-	if err := o.persist(ctx); err != nil {
-		return err
-	}
-	return lifecycle.NewWaitErrorWithDuration(errors.New(node.Reason), rotateSsdProxyWaitDuration)
-}
-
-// parkedWarnSignal describes one of the two throttled parked-node warning signals. The two differ
-// only in which timestamp they measure from, how urgent they are, and what they say — so they are a
-// table, not two code paths.
-type parkedWarnSignal struct {
-	eventReason string
-	// description completes "Node X has been <description> for 5m: <reason>".
-	description string
-	threshold   time.Duration
-	repeat      time.Duration
+	return o.parkItem(ctx, o.campaignSpec(), &node.CampaignItem, string(node.Node))
 }
 
 var (
@@ -694,139 +624,82 @@ var (
 	blockedWarnSignal = parkedWarnSignal{
 		eventReason: rotateSsdProxyEventReasonBlocked,
 		description: "blocked at the pre-restart gate",
-		threshold:   rotateSsdProxyBlockedWarnThreshold,
-		repeat:      rotateSsdProxyBlockedWarnRepeat,
+		threshold:   campaignBlockedWarnThreshold,
+		repeat:      campaignBlockedWarnRepeat,
 	}
 	// stuckWarnSignal: node already patched (InFlight) — active tenant impact, warns sooner and repeats more often.
 	stuckWarnSignal = parkedWarnSignal{
 		eventReason: rotateSsdProxyEventReasonStalled,
 		description: "stuck in-flight",
-		threshold:   rotateSsdProxyStuckWarnThreshold,
-		repeat:      rotateSsdProxyStuckWarnRepeat,
+		threshold:   campaignStuckWarnThreshold,
+		repeat:      campaignStuckWarnRepeat,
 	}
 	// campaignParkedWarnSignal: Plan parked with no node to attach to; reuses blockedWarnSignal's thresholds.
 	campaignParkedWarnSignal = parkedWarnSignal{
 		eventReason: rotateSsdProxyEventReasonBlocked,
 		description: "blocked before any node could be targeted",
-		threshold:   rotateSsdProxyBlockedWarnThreshold,
-		repeat:      rotateSsdProxyBlockedWarnRepeat,
+		threshold:   campaignBlockedWarnThreshold,
+		repeat:      campaignBlockedWarnRepeat,
 	}
 	// campaignParkedInFlightWarnSignal: same, but catches a node already InFlight; uses stuckWarnSignal's thresholds.
 	campaignParkedInFlightWarnSignal = parkedWarnSignal{
 		eventReason: rotateSsdProxyEventReasonStalled,
 		description: "patched but unverified while the campaign is blocked",
-		threshold:   rotateSsdProxyStuckWarnThreshold,
-		repeat:      rotateSsdProxyStuckWarnRepeat,
+		threshold:   campaignStuckWarnThreshold,
+		repeat:      campaignStuckWarnRepeat,
 	}
 )
 
-// shouldWarn reports whether the Warning event should fire this cycle, purely from elapsed time
-// (no persisted "last warned at"): fires once elapsed crosses threshold, then every repeat after.
-func (s parkedWarnSignal) shouldWarn(elapsed time.Duration) bool {
-	if elapsed < s.threshold {
-		return false
+func (o *RotateSsdProxyOperation) campaignSpec() *campaignSpec {
+	return &campaignSpec{
+		action:          consts.ActionRotateSsdProxy,
+		progressName:    "rotation",
+		blocked:         blockedWarnSignal,
+		stalled:         stuckWarnSignal,
+		campaignWarning: o.campaignParkWarning,
 	}
-	return (elapsed-s.threshold)%s.repeat < rotateSsdProxyParkedWarnWindow
 }
 
-// parkOnErr records "failed to <action>: <err>" as the node's reason and parks — every
-// infrastructure failure in the state machine funnels through here rather than failing the campaign.
+// campaignParkWarning picks the warning for a campaign-scope park. It can catch a node already
+// InFlight — patched but unverified — which is active impact like a stuck node, so it uses the
+// stuck thresholds and names the node.
+func (o *RotateSsdProxyOperation) campaignParkWarning(elapsed time.Duration, reason string) (signal parkedWarnSignal, message string) {
+	if idx := indexOfPhase(o.results.Nodes, CampaignPhaseInFlight); idx >= 0 {
+		return campaignParkedInFlightWarnSignal, fmt.Sprintf("Node %s has been %s for %s: %s",
+			o.results.Nodes[idx].Node, campaignParkedInFlightWarnSignal.description, elapsed.Round(time.Minute), reason)
+	}
+	return campaignParkedWarnSignal, fmt.Sprintf("Ssdproxy rotation campaign has been %s for %s: %s",
+		campaignParkedWarnSignal.description, elapsed.Round(time.Minute), reason)
+}
+
+// parkOnErr records "failed to <action>: <err>" as the node's reason and parks.
 func (o *RotateSsdProxyOperation) parkOnErr(ctx context.Context, node *RotateSsdProxyNodeState, action string, err error) error {
-	node.Reason = fmt.Sprintf("failed to %s: %v", action, err)
-	return o.parkNode(ctx, node)
+	return o.parkItemOnErr(ctx, o.campaignSpec(), &node.CampaignItem, string(node.Node), action, err)
 }
 
-// maybeWarnParked emits signal's throttled Warning event if the node has been parked (measured from
-// since) long enough to warrant it. Pure observability — must never influence control flow.
-func (o *RotateSsdProxyOperation) maybeWarnParked(node *RotateSsdProxyNodeState, since *metav1.Time, signal parkedWarnSignal) {
-	if since == nil {
-		return
-	}
-	elapsed := time.Since(since.Time)
-	if !signal.shouldWarn(elapsed) {
-		return
-	}
-	// Rounded to minutes, not seconds: two consecutive ticks can land in the same warn window and
-	// each independently decide to warn — matching messages let the event recorder aggregate them
-	// into one event instead of two. Don't narrow the window instead; a delayed tick could miss it.
-	util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, signal.eventReason, consts.ActionRotateSsdProxy,
-		fmt.Sprintf("Node %s has been %s for %s: %s", node.Node, signal.description, elapsed.Round(time.Minute), node.Reason))
-}
-
-// maybeWarnParkedCampaign is maybeWarnParked's campaign-scoped sibling, keyed on the campaign's own
-// BlockedSince since a campaign-scope park has no node to attach to.
-func (o *RotateSsdProxyOperation) maybeWarnParkedCampaign(reason string) {
-	if o.results.BlockedSince == nil {
-		return
-	}
-	elapsed := time.Since(o.results.BlockedSince.Time)
-
-	// A campaign-scope park can catch a node already InFlight — patched but unverified — which is
-	// active impact like a stuck node, so it uses the stuck thresholds and names the node.
-	if idx := indexOfPhase(o.results.Nodes, RotateSsdProxyPhaseInFlight); idx >= 0 {
-		if !campaignParkedInFlightWarnSignal.shouldWarn(elapsed) {
+// failTerminally fails the campaign; see Campaign.failCampaign. Plan runs before AdvanceOne, so a
+// node can still be InFlight here; warn since this is the only record of which node was left
+// unverified.
+func (o *RotateSsdProxyOperation) failTerminally(ctx context.Context, err error) error {
+	return o.failCampaign(ctx, &o.results.CampaignStatus, err, func() {
+		idx := indexOfPhase(o.results.Nodes, CampaignPhaseInFlight)
+		if idx < 0 {
 			return
 		}
-		util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, campaignParkedInFlightWarnSignal.eventReason, consts.ActionRotateSsdProxy,
-			fmt.Sprintf("Node %s has been %s for %s: %s",
-				o.results.Nodes[idx].Node, campaignParkedInFlightWarnSignal.description, elapsed.Round(time.Minute), reason))
-		return
-	}
-
-	if !campaignParkedWarnSignal.shouldWarn(elapsed) {
-		return
-	}
-	// Rounded to minutes for the event-aggregation reason maybeWarnParked explains.
-	util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, campaignParkedWarnSignal.eventReason, consts.ActionRotateSsdProxy,
-		fmt.Sprintf("Ssdproxy rotation campaign has been %s for %s: %s",
-			campaignParkedWarnSignal.description, elapsed.Round(time.Minute), reason))
+		node := o.results.Nodes[idx]
+		// node.Image is what it was patched to as of the last Plan, not necessarily what the pod runs.
+		util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, rotateSsdProxyEventReasonStalled, consts.ActionRotateSsdProxy,
+			fmt.Sprintf("Node %s was left in-flight and unverified when the campaign failed terminally: patched to "+
+				"image %s (was %s), pod state never confirmed: %s",
+				node.Node, node.Image, node.PreviousImage, err.Error()))
+	})
 }
 
-// failTerminally records err, marks the owner Failed, and returns a WaitError so the engine
-// requeues instead of hot-looping. Reserved for errors that cannot clear on their own.
-func (o *RotateSsdProxyOperation) failTerminally(ctx context.Context, err error) error {
-	o.results.Err = err.Error()
-	if o.failureCallback != nil && !ownerFailed(o.ownerRef) {
-		// Guarded so a permanently-misconfigured campaign rewrites its status once, not every ~15s tick.
-		// Plan runs before AdvanceOne, so a node can still be InFlight here; warn since this is the
-		// only record of which node was left unverified.
-		if idx := indexOfPhase(o.results.Nodes, RotateSsdProxyPhaseInFlight); idx >= 0 {
-			node := o.results.Nodes[idx]
-			// node.Image is what it was patched to as of the last Plan, not necessarily what the pod runs.
-			util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, rotateSsdProxyEventReasonStalled, consts.ActionRotateSsdProxy,
-				fmt.Sprintf("Node %s was left in-flight and unverified when the campaign failed terminally: patched to "+
-					"image %s (was %s), pod state never confirmed: %s",
-					node.Node, node.Image, node.PreviousImage, err.Error()))
-		}
-		o.failureCallback(ctx) //nolint:errcheck // callback error is informational; returning primary error
-	}
-	return lifecycle.NewWaitErrorWithDuration(err, rotateSsdProxyWaitDuration)
-}
-
-// waitWithPersistedErr records a transient Plan failure and requeues, leaving the owner Running (a
-// resolvable condition, not Failed). Stamps BlockedSince on first park (same one-origin rationale as
-// parkNode's) and emits the throttled campaign-scoped Warning.
+// waitWithPersistedErr records a transient Plan failure and requeues; see Campaign.parkCampaign.
 func (o *RotateSsdProxyOperation) waitWithPersistedErr(ctx context.Context, err error) error {
-	o.results.Err = err.Error()
-	if o.results.BlockedSince == nil {
-		now := metav1.Now()
-		o.results.BlockedSince = &now
-	}
-	o.maybeWarnParkedCampaign(err.Error())
-	if perr := o.persist(ctx); perr != nil {
-		return perr
-	}
-	return lifecycle.NewWaitErrorWithDuration(err, rotateSsdProxyWaitDuration)
+	return o.parkCampaign(ctx, o.campaignSpec(), &o.results.CampaignStatus, err)
 }
 
-// persist writes the current result to the owner status via progressCallback. Callers are expected
-// to always supply one — this operation parks rather than finishing in one pass.
 func (o *RotateSsdProxyOperation) persist(ctx context.Context) error {
-	if o.progressCallback == nil {
-		return nil
-	}
-	if err := o.progressCallback(ctx); err != nil {
-		return errors.Wrap(err, "failed to persist rotation progress")
-	}
-	return nil
+	return o.persistProgress(ctx, o.campaignSpec().progressName)
 }

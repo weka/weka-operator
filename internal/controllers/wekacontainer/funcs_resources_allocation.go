@@ -455,36 +455,40 @@ func (r *containerReconcilerLoop) AllocateDrivesIfNeeded(ctx context.Context) er
 		}
 	}
 
-	// Use ReallocateDrives for both regular and virtual drives
-	containerAllocator := allocator.NewContainerResourceAllocator(r.Client)
+	// Same per-node lease as AllocateResources: tenants re-allocating on one node at once (e.g. after
+	// their virtual drives were all cleared) would otherwise each see the same free capacity.
+	lock := allocator.NewNodeAllocationLock(r.Manager.GetConfig(), container.Namespace, reallocRequest.Node.Name, container.Name)
+	err = lock.RunWithLease(ctx, func(ctx context.Context) error {
+		result, allocErr := allocator.NewContainerResourceAllocator(r.Client).ReallocateDrives(ctx, reallocRequest)
+		if allocErr != nil {
+			logger.Error(allocErr, "Failed to allocate additional drives for container", "container", container.Name)
+			_ = r.RecordEventThrottled(v1.EventTypeWarning, "AllocateContainerDrivesError", consts.ActionAllocateResources, allocErr.Error(), time.Minute) //nolint:errcheck // error return value intentionally not checked
+			// This step has ContinueOnError: true (flow_active_state.go): an unmet numDrives is a wait state, not
+			// a reconcile failure — the container keeps serving the drives it already has until more free up.
+			return allocErr
+		}
 
-	result, err := containerAllocator.ReallocateDrives(ctx, reallocRequest)
+		// Update container status with new drive allocations
+		if container.UsesDriveSharing() {
+			// Virtual drives mode
+			container.Status.Allocations.VirtualDrives = result.AllVirtualDrives
+			logger.Info("Virtual drive allocation completed",
+				"new_drives", len(result.NewVirtualDrives),
+				"total_drives", len(result.AllVirtualDrives))
+		} else {
+			// Regular drives mode
+			container.Status.Allocations.Drives = result.AllDrives
+			logger.Info("Drive allocation completed",
+				"new_drives", len(result.NewDrives),
+				"total_drives", len(result.AllDrives))
+		}
+
+		if updateErr := r.Status().Update(ctx, container); updateErr != nil {
+			return fmt.Errorf("cannot update container status with new drive allocations: %w", updateErr)
+		}
+		return nil
+	})
 	if err != nil {
-		logger.Error(err, "Failed to allocate additional drives for container", "container", container.Name)
-		_ = r.RecordEventThrottled(v1.EventTypeWarning, "AllocateContainerDrivesError", consts.ActionAllocateResources, err.Error(), time.Minute) //nolint:errcheck // error return value intentionally not checked
-		// This step has ContinueOnError: true (flow_active_state.go): an unmet numDrives is a wait state, not
-		// a reconcile failure — the container keeps serving the drives it already has until more free up.
-		return err
-	}
-
-	// Update container status with new drive allocations
-	if container.UsesDriveSharing() {
-		// Virtual drives mode
-		container.Status.Allocations.VirtualDrives = result.AllVirtualDrives
-		logger.Info("Virtual drive allocation completed",
-			"new_drives", len(result.NewVirtualDrives),
-			"total_drives", len(result.AllVirtualDrives))
-	} else {
-		// Regular drives mode
-		container.Status.Allocations.Drives = result.AllDrives
-		logger.Info("Drive allocation completed",
-			"new_drives", len(result.NewDrives),
-			"total_drives", len(result.AllDrives))
-	}
-
-	err = r.Status().Update(ctx, container)
-	if err != nil {
-		err = fmt.Errorf("cannot update container status with new drive allocations: %w", err)
 		return err
 	}
 

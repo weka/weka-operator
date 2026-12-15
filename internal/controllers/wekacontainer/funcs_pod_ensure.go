@@ -109,6 +109,10 @@ func (r *containerReconcilerLoop) ensurePod(ctx context.Context) error {
 	if picked {
 		r.constrainPickedPlacement(desiredPod, string(nodeAffinity))
 	}
+	err = r.requireSsdProxyVersion(ctx, desiredPod)
+	if err != nil {
+		return err
+	}
 
 	// Annotate with discovery snapshot so we can detect node-info mismatch on reconcile.
 	if !container.IsDiscoveryContainer() {

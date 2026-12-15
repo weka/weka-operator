@@ -47,20 +47,30 @@ There is deliberately **no `force` flag, no `dryRun`, and no per-node timeout.**
 ## What each run does
 
 1. **Resolve the target image** — payload `targetImage` wins, else the helm/env fallback, else fail.
-2. **Refuse to double-run** — if another `rotate-ssdproxy` operation is already `Running`, this one
-   refuses to start, so two campaigns can't race the same nodes.
+2. **Refuse to double-run** — if another `rotate-ssdproxy`, `migrate-to-drive-sharing` or
+   [`migrate-to-ssdproxy-v2`](migrate-to-ssdproxy-v2.md) operation is not finished, this one refuses
+   to start a node, so two campaigns can't race the same nodes. A node already `InFlight` is exempt;
+   see [the design note](#design-note-cross-campaign-exclusion).
 3. **Resolve target proxies** — `ssdproxy`-mode `WekaContainer`s in the operator namespace, optionally
    filtered by `nodeSelector`. Any node already on the target image is marked `Skipped` and not
    touched — this makes re-applying the same CR, or recovering after an operator restart, safe.
    `Skipped` is re-evaluated every cycle, not decided once: if the proxy later moves off the target
    image (e.g. its CR is recreated on the operator's configured image), the node re-enters the
    campaign as `Pending` and is rotated like any other.
-4. **Pick one node** — the node in flight if there is one, otherwise the first `Pending` node in
+4. **Refuse an ssdproxy version change** — when a targeted proxy runs a different ssdproxy version
+   than the target image, the operation fails. v1 → v2 needs an erasing re-sign and every tenant on
+   the node flipping with the proxy: use [migrate-to-ssdproxy-v2](migrate-to-ssdproxy-v2.md)
+   instead. v2 → v1 is unsupported. A proxy whose running image flags cannot be read
+   does not block a v1 target, so a broken proxy can still be rotated away; with a v2 target the
+   plan waits on the error, since the node could be v1. A proxy that has not applied an image yet
+   is judged by its `spec.image`, the image it will come up on. Like step 2, this only stops a new node from
+   starting: with a node `InFlight` it is not checked.
+5. **Pick one node** — the node in flight if there is one, otherwise the first `Pending` node in
    sorted node-name order. **Never more than one node in flight at a time.**
-5. **Gate, then patch** — the [cross-cluster gate](#the-cross-cluster-gate) must pass first. If it
+6. **Gate, then patch** — the [cross-cluster gate](#the-cross-cluster-gate) must pass first. If it
    does, only `spec.image` is patched on that node's ssdproxy; the existing image-drift machinery
    recreates the pod on the new image, exactly as if you'd patched it by hand.
-6. **Wait for recovery, then move on** — waits for the proxy to report `Running` / `READY`, re-runs
+7. **Wait for recovery, then move on** — waits for the proxy to report `Running` / `READY`, re-runs
    the gate checks plus a node-scoped drive-`ACTIVE` check, marks the node `Done`, and picks the next.
    When every node is `Done` or `Skipped`, the campaign emits a completion event and stops.
 
@@ -311,10 +321,15 @@ hand once you're done with it.
 
 ## Design note: cross-campaign exclusion
 
-When a second `rotate-ssdproxy` campaign is detected, **both** refuse rather than one winning and
+`rotate-ssdproxy`, `migrate-to-drive-sharing` and `migrate-to-ssdproxy-v2` exclude each other. When a
+second such campaign is detected, **both** refuse rather than one winning and
 the other stepping aside. Electing a winner needs an ordering signal, and none is safe:
 `creationTimestamp` is only second-granular (two campaigns applied together can tie), and
 `status.status` lags the very first reconcile of a brand-new campaign — exactly the window where
 getting it wrong means two campaigns both believe they're the winner and start patching proxies at
 once. Refusing both costs a stall a human clears by deleting one CR; the reason is persisted into
 `status.result.err` on both, each naming the other, so it's obvious which two to look at.
+
+The exclusion only stops a campaign from starting a new item. A campaign that already has an item
+`InFlight` (a proxy patched, a node deactivated) keeps advancing it to `Done` and parks only
+before the next one: stopping it mid-item would leave that node disrupted.

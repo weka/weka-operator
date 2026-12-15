@@ -45,6 +45,7 @@ const (
 	ActionRotateSsdProxy          = "RotateSsdProxy"
 	ActionCleanStaleVirtualDrives = "CleanStaleVirtualDrives"
 	ActionMigrateToDriveSharing   = "MigrateToDriveSharing"
+	ActionMigrateToSsdProxyV2     = "MigrateToSsdProxyV2"
 	ActionKernelize               = "Kernelize"
 	ActionEnsureNICs              = "EnsureNICs"
 )

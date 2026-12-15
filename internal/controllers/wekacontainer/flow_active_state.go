@@ -365,6 +365,15 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			FinishOnSuccess: true,
 		},
 		&lifecycle.SimpleStep{
+			Run: r.ensureSsdProxyVersionLabel,
+			Predicates: lifecycle.Predicates{
+				r.container.IsSSDProxyContainer,
+				r.NodeIsSet,
+				lifecycle.IsNotFunc(r.container.IsMarkedForDeletion),
+			},
+			ContinueOnError: true,
+		},
+		&lifecycle.SimpleStep{
 			Name: "EnsurePod",
 			Run:  r.ensurePod,
 			Predicates: lifecycle.Predicates{

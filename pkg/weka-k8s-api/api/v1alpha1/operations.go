@@ -14,4 +14,5 @@ const (
 	opCleanStaleVirtualDrives = "clean-stale-virtual-drives"
 	opRotateSsdProxy          = "rotate-ssdproxy"
 	opMigrateToDriveSharing   = "migrate-to-drive-sharing"
+	opMigrateToSsdProxyV2     = "migrate-to-ssdproxy-v2"
 )

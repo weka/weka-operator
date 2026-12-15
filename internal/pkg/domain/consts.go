@@ -9,4 +9,8 @@ const (
 	WekaLabelClientName        = "weka.io/client-name"
 	LabelCreatedBy             = "app.kubernetes.io/created-by"
 	LabelCreatedByWeka         = "weka-operator"
+
+	// WekaLabelSsdProxyVersion copies the node's ssdproxy feature flags for the scheduler only, through
+	// drive pod affinity; no operator logic reads it.
+	WekaLabelSsdProxyVersion = "weka.io/ssdproxy-version"
 )

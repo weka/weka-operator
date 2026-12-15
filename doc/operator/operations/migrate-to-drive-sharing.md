@@ -111,9 +111,11 @@ See [After migration](#after-migration): create the shared `sign-drives` policy,
 
 1. **Resolve the target cluster** — from `payload.cluster`. Not found parks (it may not exist yet
    on a stale campaign, or may have just been deleted).
-2. **Refuse to double-run** — if another `migrate-to-drive-sharing` operation is already `Running`
-   anywhere in the cluster, **both** park (same reasoning as
+2. **Refuse to double-run** — if another `migrate-to-drive-sharing`, `rotate-ssdproxy` or
+   [`migrate-to-ssdproxy-v2`](migrate-to-ssdproxy-v2.md) operation is not finished anywhere in the
+   cluster, **both** park (same reasoning as
    [rotate-ssdproxy's cross-campaign exclusion](rotate-ssdproxy.md#design-note-cross-campaign-exclusion)).
+   A container already `InFlight` keeps advancing; the park comes before the next one starts.
 3. **Require the spec flip to already be applied** — the cluster must derive to drive-sharing mode
    (`containerCapacity`/`driveCapacity` set) with `weka.io/sizing-mode-migration: "drive-sharing"`
    still on it. If not, the campaign parks with a reason telling you to apply
@@ -199,6 +201,7 @@ Once the container is gone:
           allowEraseWekaPartitions: true   # always forced, regardless of payload.signOptions
         driveTypeOverrides: {}             # passed through from payload.driveTypeOverrides
   ```
+  The child also inherits this operation's `tolerations`, `imagePullSecret` and `serviceAccountName`.
   Because the node annotation was already cleared, the shared sign is free to erase and re-claim
   exactly these drives without touching any other tenant's. The node's `weka.io/weka-shared-drives`
   annotation is the source of truth for this sub-phase: once every recorded serial appears there,

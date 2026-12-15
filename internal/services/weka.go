@@ -24,10 +24,11 @@ import (
 
 // Drive.Status values reported by the Weka API.
 const (
-	DriveStatusActive    = "ACTIVE"
-	DriveStatusInactive  = "INACTIVE"
-	DriveStatusPhasingIn = "PHASING_IN"
-	DriveStatusFailed    = "FAILED"
+	DriveStatusActive     = "ACTIVE"
+	DriveStatusInactive   = "INACTIVE"
+	DriveStatusPhasingIn  = "PHASING_IN"
+	DriveStatusPhasingOut = "PHASING_OUT"
+	DriveStatusFailed     = "FAILED"
 )
 
 type WekaContainerNotFound struct {
@@ -722,6 +723,7 @@ type WekaService interface {
 	ListDrives(ctx context.Context, listOptions DriveListOptions) ([]weka.Drive, error)
 	ListContainerDrives(ctx context.Context, containerId int) ([]weka.Drive, error)
 	DeactivateContainer(ctx context.Context, containerId int) error
+	ActivateContainer(ctx context.Context, containerId int) error
 	SupportsFlag(ctx context.Context, command, flagName string) bool
 	AddDrive(ctx context.Context, containerId int, devicePath string, pool *string) error
 	RemoveDrive(ctx context.Context, driveUuid string) error
@@ -1906,6 +1908,21 @@ func (c *CliWekaService) DeactivateContainer(ctx context.Context, containerId in
 	return nil
 }
 
+func (c *CliWekaService) ActivateContainer(ctx context.Context, containerId int) error {
+	executor, err := c.getExecutor(ctx)
+	if err != nil {
+		return err
+	}
+	cmd := []string{
+		"wekaauthcli", "cluster", "container", "activate", strconv.Itoa(containerId),
+	}
+	_, stderr, err := executor.ExecNamed(ctx, "ActivateContainer", cmd)
+	if err != nil {
+		return errors.Wrapf(err, "Failed to activate container %d: %s", containerId, stderr.String())
+	}
+	return nil
+}
+
 func (c *CliWekaService) SupportsFlag(ctx context.Context, command, flagName string) bool {
 	ctx, logger := instrumentation.CreateLogSpan(ctx, "SupportsFlag", "command", command, "flag", flagName)
 	defer logger.End()
@@ -2121,6 +2138,12 @@ func (c *CliWekaService) GetUpgradePhase(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return parseUpgradePhase(payload)
+}
+
+// UpgradePhaseOpen reports whether phase, as GetUpgradePhase returns it, is the upgrade phase named
+// by keyword ("drive", "compute", "frontend", "dataserv").
+func UpgradePhaseOpen(phase, keyword string) bool {
+	return strings.Contains(strings.ReplaceAll(strings.ToLower(phase), "_", ""), keyword)
 }
 
 // The payload shape tells which CLI answered: feature flags follow LastAppliedImage, which lags the image exec runs in.

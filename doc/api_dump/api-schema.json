@@ -1985,6 +1985,15 @@
           },
           "optional": true,
           "pointer": true
+        },
+        {
+          "name": "MigrateToSsdProxyV2",
+          "jsonName": "migrateToSsdProxyV2Payload",
+          "type": {
+            "$ref": "#/definitions/MigrateToSsdProxyV2Payload"
+          },
+          "optional": true,
+          "pointer": true
         }
       ],
       "usedBy": [
@@ -2038,6 +2047,43 @@
           "type": {
             "$ref": "#/definitions/DriveTypeOverrides"
           },
+          "optional": true,
+          "pointer": true
+        }
+      ],
+      "usedBy": [
+        "WekaManualOperation"
+      ]
+    },
+    "MigrateToSsdProxyV2Payload": {
+      "kind": "struct",
+      "description": "MigrateToSsdProxyV2Payload configures the migrate-to-ssdproxy-v2 operation, which moves the\ndrive-sharing nodes whose ssdproxy runs v1 over to v2, one node at a time, as part of an upgrade\nto an image with ssdproxy v2. Each drive container is upgraded to its own WekaCluster's spec.image,\nwhich must already have ssdproxy v2.",
+      "fields": [
+        {
+          "name": "NodeSelector",
+          "jsonName": "nodeSelector",
+          "type": {
+            "type": "map",
+            "key": "string",
+            "value": "string"
+          },
+          "description": "NodeSelector restricts the campaign to nodes matching these labels. Empty = all nodes that\nhave an ssdproxy.",
+          "optional": true
+        },
+        {
+          "name": "Paused",
+          "jsonName": "paused",
+          "type": "bool",
+          "description": "Paused stops starting new nodes; an in-flight node finishes.",
+          "optional": true
+        },
+        {
+          "name": "SignOptions",
+          "jsonName": "signOptions",
+          "type": {
+            "$ref": "#/definitions/SignOptions"
+          },
+          "description": "SignOptions for the erasing re-sign; allowEraseWekaPartitions is always forced on.",
           "optional": true,
           "pointer": true
         }
@@ -6582,7 +6628,8 @@
         "remote-traces-session",
         "clean-stale-virtual-drives",
         "rotate-ssdproxy",
-        "migrate-to-drive-sharing"
+        "migrate-to-drive-sharing",
+        "migrate-to-ssdproxy-v2"
       ],
       "baseType": "string",
       "usedBy": [

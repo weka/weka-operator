@@ -102,6 +102,7 @@ Whether step 5 above (carving a replacement) happens at all is gated by the oper
 > **With the flag `false` (the default): blocking a VID removes the drive and no replacement is
 > ever created.** You get the `VirtualDriveReplacementDisabled` warning event and a container
 > sitting permanently below its target capacity — not a transient state that clears on its own.
+> The exception is a container left with no virtual drives at all: it allocates its full amount again.
 
 If you intend to use this procedure, confirm the flag is `true` for the affected cluster's nodes
 before blocking, or be prepared to size the replacement drive in some other way. This is the most
