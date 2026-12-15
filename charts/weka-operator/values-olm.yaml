@@ -3,3 +3,6 @@ enableLeaderElection: true
 deployCapacityPlanner: false
 podMonitor:
   enabled: false
+
+# Bundles cannot carry SecurityContextConstraints; grant the built-in privileged SCC instead.
+useBuiltinPrivilegedScc: true
