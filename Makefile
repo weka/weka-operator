@@ -1,29 +1,3 @@
-# CHANNELS define the bundle channels used in the bundle.
-# Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
-# To re-generate a bundle for other specific channels without changing the standard setup, you can:
-# - use the CHANNELS as arg of the bundle target (e.g make bundle CHANNELS=candidate,fast,stable)
-# - use environment variables to overwrite this value (e.g export CHANNELS="candidate,fast,stable")
-ifneq ($(origin CHANNELS), undefined)
-BUNDLE_CHANNELS := --channels=$(CHANNELS)
-endif
-
-# DEFAULT_CHANNEL defines the default channel used in the bundle.
-# Add a new line here if you would like to change its default config. (E.g DEFAULT_CHANNEL = "stable")
-# To re-generate a bundle for any other default channel without changing the default setup, you can:
-# - use the DEFAULT_CHANNEL as arg of the bundle target (e.g make bundle DEFAULT_CHANNEL=stable)
-# - use environment variables to overwrite this value (e.g export DEFAULT_CHANNEL="stable")
-ifneq ($(origin DEFAULT_CHANNEL), undefined)
-BUNDLE_DEFAULT_CHANNEL := --default-channel=$(DEFAULT_CHANNEL)
-endif
-BUNDLE_METADATA_OPTS ?= $(BUNDLE_CHANNELS) $(BUNDLE_DEFAULT_CHANNEL)
-
-# IMAGE_TAG_BASE defines the docker.io namespace and part of the image name for remote images.
-# This variable is used to construct full image tags for bundle and catalog images.
-#
-# For example, running 'make bundle-build bundle-push catalog-build catalog-push' will build and push both
-# weka.io/weka-operator-bundle:$VERSION and weka.io/weka-operator-catalog:$VERSION.
-#IMAGE_TAG_BASE ?= weka.io/weka-operator
-
 # Determine repository name based on branch
 # Use production repository for any release/* branch, otherwise use -dev repository
 CURRENT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
@@ -54,10 +28,6 @@ SIGN_DRIVES_IMAGE ?= quay.io/weka.io/weka-sign-tool:b1fa0a139479f2489d176a6f1235
 
 # Optional environment variable to specify custom values.yaml for Helm
 VALUES_YAML ?= charts/weka-operator/values.yaml
-
-# Set the Operator SDK version to use. By default, what is installed on the system is used.
-# This is useful for CI or a project to utilize a specific version of the operator-sdk toolkit.
-OPERATOR_SDK_VERSION ?= v1.32.0
 
 # Image URL to use all building/pushing image targets
 #IMG ?= $(REPO):$(VERSION)
@@ -402,20 +372,86 @@ envtest: $(ENVTEST) ## Download envtest-setup locally if necessary.
 $(ENVTEST): $(LOCALBIN)
 	test -s $(LOCALBIN)/setup-envtest || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
 
+##@ OLM bundle
+
+OPERATOR_SDK_VERSION ?= v1.42.3
+OPM_VERSION ?= v1.74.0
+OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)
+OPM ?= $(LOCALBIN)/opm-$(OPM_VERSION)
+GOOS_GOARCH = $(shell go env GOOS)_$(shell go env GOARCH)
+
+# CSV version: a semver VERSION (leading v stripped) is used as is; anything else, e.g. dev-<sha>, becomes 0.0.0-<VERSION>.
+bundle_version = $(shell v=$$(printf '%s' '$(1)' | sed 's/^v//'); \
+	if printf '%s' "$$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$$'; then printf '%s' "$$v"; \
+	else printf '0.0.0-%s' "$$(printf '%s' '$(1)' | tr -c '0-9A-Za-z.\n-' '-')"; fi)
+BUNDLE_VERSION ?= $(call bundle_version,$(VERSION))
+BUNDLE_IMG ?= $(REPO)-bundle:v$(BUNDLE_VERSION)
+CATALOG_IMG ?= $(REPO)-catalog:v$(BUNDLE_VERSION)
+CHANNELS ?= stable
+DEFAULT_CHANNEL ?= stable
+# "v4.14" means 4.14 and later; "v4.14-v4.19" bounds the range.
+OCP_VERSIONS ?= v4.14
+# Set to 1 to rewrite the manager image and *_IMAGE env values to digests (needs skopeo and registry access).
+PIN_DIGESTS ?= 0
+CONTAINER_TOOL ?= docker
+
 .PHONY: operator-sdk
-OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk
-operator-sdk: ## Download operator-sdk locally if necessary.
-ifeq (,$(wildcard $(OPERATOR_SDK)))
-ifeq (, $(shell which operator-sdk 2>/dev/null))
-	@{ \
-	set -e ;\
-	mkdir -p $(dir $(OPERATOR_SDK)) ;\
-	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(OPERATOR_SDK) https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$${OS}_$${ARCH} ;\
-	chmod +x $(OPERATOR_SDK) ;\
-	}
-else
-OPERATOR_SDK = $(shell which operator-sdk)
-endif
-endif
+operator-sdk: $(OPERATOR_SDK) ## Download operator-sdk locally if necessary.
+$(OPERATOR_SDK): | $(LOCALBIN)
+	curl -sSfL -o $@ https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$(GOOS_GOARCH)
+	chmod +x $@
+
+.PHONY: opm
+opm: $(OPM) ## Download opm locally if necessary.
+$(OPM): | $(LOCALBIN)
+	curl -sSfL -o $@ https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION)/$(subst _,-,$(GOOS_GOARCH))-opm
+	chmod +x $@
+
+.PHONY: bundle
+bundle: operator-sdk crd ## Generate and validate the OLM bundle from the Helm chart (./bundle, ./bundle.Dockerfile).
+	OPERATOR_SDK=$(OPERATOR_SDK) OPERATOR_SDK_VERSION=$(OPERATOR_SDK_VERSION) BUNDLE_VERSION=$(BUNDLE_VERSION) IMAGE_REPO=$(REPO) IMAGE_TAG=$(VERSION) \
+	CHANNELS=$(CHANNELS) DEFAULT_CHANNEL=$(DEFAULT_CHANNEL) OCP_VERSIONS=$(OCP_VERSIONS) PIN_DIGESTS=$(PIN_DIGESTS) HELM_ARGS="$(HELM_ARGS)" \
+	scripts/olm/build-bundle.sh
+
+.PHONY: bundle-build
+bundle-build: ## Build the bundle image.
+	$(CONTAINER_TOOL) build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
+
+.PHONY: bundle-push
+bundle-push: ## Push the bundle image.
+	$(CONTAINER_TOOL) push $(BUNDLE_IMG)
+
+.PHONY: bundle-run
+bundle-run: operator-sdk ## Install the pushed bundle on the current cluster (OLM must be installed).
+	$(OPERATOR_SDK) run bundle $(BUNDLE_IMG)
+
+CATALOG_DIR = $(LOCALBIN)/catalog
+
+.PHONY: catalog-build
+catalog-build: opm ## Build a file-based catalog image holding BUNDLE_IMG (the bundle must be pushed).
+	rm -rf $(CATALOG_DIR) $(CATALOG_DIR).Dockerfile
+	mkdir -p $(CATALOG_DIR)/weka-operator
+	$(OPM) init weka-operator --default-channel=$(DEFAULT_CHANNEL) --output yaml > $(CATALOG_DIR)/weka-operator/index.yaml
+	$(OPM) render $(BUNDLE_IMG) --output yaml >> $(CATALOG_DIR)/weka-operator/index.yaml
+	printf -- '---\nschema: olm.channel\npackage: weka-operator\nname: $(DEFAULT_CHANNEL)\nentries:\n  - name: weka-operator.v$(BUNDLE_VERSION)\n' >> $(CATALOG_DIR)/weka-operator/index.yaml
+	$(OPM) validate $(CATALOG_DIR)
+	cd $(LOCALBIN) && $(OPM) generate dockerfile -i quay.io/operator-framework/opm:$(OPM_VERSION) catalog
+	$(CONTAINER_TOOL) build -f $(CATALOG_DIR).Dockerfile -t $(CATALOG_IMG) $(LOCALBIN)
+
+# Dev publishing.
+DEV_REPO ?= quay.io/weka.io/weka-operator-dev
+OLM_DEV_PLATFORMS ?= linux/amd64,linux/arm64
+OLM_DEV_PULL_SECRET ?= weka-dev-pull
+OLM_DEV_FRESH ?= 0
+# An uncommitted tree gets a unique version so an already pushed tag is never reused.
+OLM_DEV_VERSION := $(VERSION)$(if $(shell git status --porcelain --untracked-files=no),-dirty-$(shell date +%Y%m%d%H%M%S))
+
+.PHONY: build-olm-dev
+build-olm-dev: opm operator-sdk ## Build and publish operator, bundle and cumulative catalog images to DEV_REPO for OLM dev installs.
+	DEV_REPO=$(DEV_REPO) VERSION=$(OLM_DEV_VERSION) BUNDLE_VERSION=$(call bundle_version,$(OLM_DEV_VERSION)) OPM=$(OPM) OPM_VERSION=$(OPM_VERSION) \
+	OLM_DEV_PLATFORMS=$(OLM_DEV_PLATFORMS) OLM_DEV_PULL_SECRET=$(OLM_DEV_PULL_SECRET) OLM_DEV_FRESH=$(OLM_DEV_FRESH) scripts/olm/publish-dev.sh
+
+.PHONY: catalog-push
+catalog-push: ## Push the catalog image.
+	$(CONTAINER_TOOL) push $(CATALOG_IMG)
 

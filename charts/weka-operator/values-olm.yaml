@@ -1,0 +1,5 @@
+# Values profile for the OLM bundle (make bundle). Not for direct helm installs.
+enableLeaderElection: true
+deployCapacityPlanner: false
+podMonitor:
+  enabled: false
