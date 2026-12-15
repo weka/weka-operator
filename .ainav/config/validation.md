@@ -31,5 +31,9 @@ both missing and unusable on a client (shared check in `wekahome_cacert.go`);
 `client_wekahome_cacert_not_inherited.go` warns that a cross-namespace cluster's `cacertSecret`
 is not inherited.
 
+`cluster_ip_ranges.go` (`cluster_ip_ranges` in-CR, `cluster_ip_ranges_cross_cluster` across WekaClusters)
+checks new `spec.nfs`/`spec.smbw` `ipRanges` entries via `util.ParseIpRange` (nfs), `util.ParseSmbIpRanges` (smbw)
+and `util.IpRangesOverlap` (`pkg/util/ip.go`).
+
 `client_cpu_policy_core_ids.go` ties a client's `cpuPolicy` to `coreIds` / `nonDatapathCoreIds`;
 it is in `WekaClientUpdate`, whose validators also run on create with a nil old object.
