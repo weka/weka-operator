@@ -3,26 +3,74 @@ kind: ClusterServiceVersion
 metadata:
   annotations:
     alm-examples: '[]'
-    capabilities: Basic Install
+    capabilities: Seamless Upgrades
+    categories: Storage
+    containerImage: quay.io/weka.io/weka-operator:latest
+    description: Deploys and manages WEKA storage clusters, clients and CSI on Kubernetes.
+    features.operators.openshift.io/cnf: "false"
+    features.operators.openshift.io/cni: "false"
+    features.operators.openshift.io/csi: "true"
+    features.operators.openshift.io/disconnected: "false"
+    features.operators.openshift.io/fips-compliant: "false"
+    features.operators.openshift.io/proxy-aware: "false"
+    features.operators.openshift.io/tls-profiles: "false"
+    features.operators.openshift.io/token-auth-aws: "false"
+    features.operators.openshift.io/token-auth-azure: "false"
+    features.operators.openshift.io/token-auth-gcp: "false"
+    operators.openshift.io/valid-subscription: '[]'
+    operatorframework.io/suggested-namespace: weka-operator-system
+    repository: https://github.com/weka/weka-operator
+    support: Weka
   name: weka-operator.v0.0.0
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
   customresourcedefinitions:
     owned:
-    - description: Client is the Schema for the clients API
-      displayName: Client
-      kind: Client
-      name: clients.weka.weka.io
-      statusDescriptors:
-      - displayName: Conditions
-        path: conditions
+    - displayName: Weka Cluster
+      kind: WekaCluster
+      name: wekaclusters.weka.weka.io
       version: v1alpha1
-  description: Weka
-  displayName: Weka
-  icon:
-  - base64data: ""
-    mediatype: ""
+      description: A WEKA storage cluster. The operator creates and manages the drive, compute and protocol (S3, NFS, SMB-W) containers that form the cluster.
+    - displayName: Weka Client
+      kind: WekaClient
+      name: wekaclients.weka.weka.io
+      version: v1alpha1
+      description: WEKA client containers running on selected nodes, connecting them to a WekaCluster for POSIX and CSI access.
+    - displayName: Weka Container
+      kind: WekaContainer
+      name: wekacontainers.weka.weka.io
+      version: v1alpha1
+      description: A single WEKA container, backed by one pod. Normally created by the WekaCluster and WekaClient controllers; also used directly for drivers distribution and builders.
+    - displayName: Weka Manual Operation
+      kind: WekaManualOperation
+      name: wekamanualoperations.weka.weka.io
+      version: v1alpha1
+      description: A one-off operation executed by the operator, such as signing or blocking drives.
+    - displayName: Weka Policy
+      kind: WekaPolicy
+      name: wekapolicies.weka.weka.io
+      version: v1alpha1
+      description: A recurring or cluster-wide policy, such as periodic drive signing, node agent configuration or operator-wide configuration.
+  description: |
+    The WEKA Operator deploys and manages [WEKA](https://www.weka.io) high-performance storage on Kubernetes.
+
+    ## Features
+
+    - **WekaCluster**: declaratively create WEKA backend clusters (drive, compute, S3, NFS and SMB-W containers) on labeled worker nodes, with rolling upgrades of the WEKA version.
+    - **WekaClient**: run WEKA clients on selected nodes so workloads can mount WEKA filesystems.
+    - **CSI**: deploys the WEKA CSI driver for dynamic provisioning of persistent volumes.
+    - **Drive management**: signing, blocking and replacement of drives through WekaPolicy and WekaManualOperation.
+    - **Driver management**: builds and distributes WEKA kernel drivers for the cluster's kernels.
+    - **Admission control**: a validating webhook rejects invalid WEKA resources before they are persisted.
+    - **Observability**: Prometheus metrics for clusters, containers and pods.
+
+    ## Prerequisites
+
+    Backend nodes need hugepages, local NVMe drives and a network reachable by the WEKA containers. On OpenShift,
+    hugepages and the WEKA SELinux policy for CSI are configured through MachineConfigs that are not part of this
+    bundle; see the documentation at https://github.com/weka/weka-operator.
+  displayName: WEKA Operator
   install:
     spec:
       deployments: null
@@ -37,14 +85,21 @@ spec:
   - supported: true
     type: AllNamespaces
   keywords:
-  - matt:matthew.pfefferle@weka.io
+  - weka
+  - storage
+  - filesystem
+  - csi
+  - nvme
   links:
-  - name: Weka Operator
-    url: https://weka-operator.domain
+  - name: Weka
+    url: https://www.weka.io
+  - name: Source Code
+    url: https://github.com/weka/weka-operator
   maintainers:
-  - email: matthew.pfefferle@weka.io
-    name: matt
+  - email: support@weka.io
+    name: Weka
   maturity: alpha
+  minKubeVersion: 1.27.0
   provider:
     name: Weka
   version: 0.0.0
