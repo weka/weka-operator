@@ -634,14 +634,15 @@ func (a *ContainerResourceAllocator) allocateSharedDrivesByCapacityWithTypes(ctx
 			)
 		case "drives":
 			return nil, fmt.Errorf(
-				"insufficient drive count: with %d drive cores, need at least %d drives × %d GiB, but %d GiB TLC and %d GiB QLC split into only %d. "+
-					"Increase containerCapacity or lower driveCores",
+				"insufficient drive count: with %d drive cores, need at least %d drives × %d GiB, at least one of each type, but %d GiB TLC and %d GiB QLC split into %d TLC and %d QLC. "+
+					"Increase containerCapacity, adjust driveTypesRatio or lower driveCores",
 				numCores,
 				numCores,
 				MinChunkSizeGiB,
 				tlcCapacityNeeded,
 				qlcCapacityNeeded,
-				tlcCapacityNeeded/MinChunkSizeGiB+qlcCapacityNeeded/MinChunkSizeGiB,
+				tlcCapacityNeeded/MinChunkSizeGiB,
+				qlcCapacityNeeded/MinChunkSizeGiB,
 			)
 		}
 	}

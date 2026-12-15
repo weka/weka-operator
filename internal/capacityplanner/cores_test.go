@@ -86,6 +86,7 @@ func TestMinCapacityShortfall(t *testing.T) {
 		{"mixed, combined mode only needs the total", 914, 54860, 3, combined, "", 0},
 		{"mixed, combined mode total short", 400, 400, 3, combined, "total", 1152},
 		{"mixed, combined mode total enough but per-type split has 2 drives for 3 cores", 500, 700, 3, combined, "drives", 1152},
+		{"mixed, combined mode QLC share holds no drive", 768, 256, 2, combined, "drives", 768},
 		{"single type, enforced", 1000, 0, 3, enforced, "TLC", 1152},
 		{"single type, combined mode reports the total", 1000, 0, 3, combined, "total", 1152},
 		{"empty container, enforced", 0, 0, 3, enforced, "", 0},
