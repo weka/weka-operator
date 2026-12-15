@@ -42,6 +42,7 @@ const (
 	migrateDriveSharingEventReasonCampaignComplete     = "DriveSharingMigrationCampaignComplete"
 	migrateDriveSharingEventReasonReplacementElsewhere = "DriveSharingMigrationReplacementElsewhere"
 	migrateDriveSharingEventReasonCapacityShrinks      = "DriveSharingMigrationCapacityShrinks"
+	migrateDriveSharingEventReasonCapacityRefused      = "DriveSharingMigrationCapacityRefused"
 
 	gibBytes = int64(1) << 30
 )
@@ -94,6 +95,7 @@ type MigrateToDriveSharingOperation struct {
 	gate            func(ctx context.Context, cluster *weka.WekaCluster, node weka.NodeName) ClusterVerdict
 	wekaStatus      func(ctx context.Context, cluster *weka.WekaCluster) (services.WekaStatusResponse, error)
 	containerDrives func(ctx context.Context, cluster *weka.WekaCluster, containerID int) ([]weka.Drive, error)
+	clusterDrives   func(ctx context.Context, cluster *weka.WekaCluster) ([]services.ClusterDrive, error)
 	proxyGate       func(ctx context.Context, mgr ctrl.Manager, execSvc exec.ExecService, node weka.NodeName, proxy *weka.WekaContainer) ([]ClusterVerdict, error)
 	proxyRecovered  func(ctx context.Context, mgr ctrl.Manager, execSvc exec.ExecService, node weka.NodeName, proxy *weka.WekaContainer) ([]ClusterVerdict, error)
 	proxyDrives     func(ctx context.Context, node weka.NodeName, proxy *weka.WekaContainer) ([]ssdproxy.PhysicalDrive, error)
@@ -136,6 +138,7 @@ func NewMigrateToDriveSharingOperation(
 	o.gate = o.defaultGate
 	o.wekaStatus = o.defaultWekaStatus
 	o.containerDrives = o.defaultContainerDrives
+	o.clusterDrives = o.defaultClusterDrives
 	o.proxyDrives = o.defaultProxyDrives
 	return o
 }
@@ -228,6 +231,14 @@ func (o *MigrateToDriveSharingOperation) defaultContainerDrives(ctx context.Cont
 		return nil, entry.err
 	}
 	return entry.wekaService.ListContainerDrives(ctx, containerID)
+}
+
+func (o *MigrateToDriveSharingOperation) defaultClusterDrives(ctx context.Context, cluster *weka.WekaCluster) ([]services.ClusterDrive, error) {
+	entry := o.clusterEntry(ctx, cluster)
+	if entry.err != nil {
+		return nil, entry.err
+	}
+	return entry.wekaService.ListClusterDrives(ctx)
 }
 
 func (o *MigrateToDriveSharingOperation) defaultProxyDrives(ctx context.Context, node weka.NodeName, proxy *weka.WekaContainer) ([]ssdproxy.PhysicalDrive, error) {
@@ -526,8 +537,9 @@ func refuseIfSignPolicyMatches(ctx context.Context, c client.Client, nodes []wek
 	return nil
 }
 
-// checkCapacity is the one-off sanity check that the post-migration sizing still holds what the
-// cluster has provisioned. It re-runs until it passes, then latches.
+// checkCapacity is the one-off sanity check that the post-migration sizing, and every intermediate
+// step of the planned order, still holds what the cluster has provisioned. It re-runs until it
+// passes, then latches.
 func (o *MigrateToDriveSharingOperation) checkCapacity(ctx context.Context, cluster *weka.WekaCluster) error {
 	if o.results.CapacityChecked {
 		return nil
@@ -545,18 +557,45 @@ func (o *MigrateToDriveSharingOperation) checkCapacity(ctx context.Context, clus
 	// containerCapacity and driveCapacity are RAW drive capacity while weka reports USABLE, so both
 	// figures are inflated to raw before being compared with the flipped sizing.
 	newTotal := migrationNewTotalBytes(cluster.Spec.Dynamic)
-	provisioned := rawBytesFromUsable(status.Capacity.TotalBytes-status.Capacity.UnprovisionedBytes, &status)
+	provisionedUsable := status.Capacity.TotalBytes - status.Capacity.UnprovisionedBytes
+	provisioned := rawBytesFromUsable(provisionedUsable, &status)
 	oldTotal := rawBytesFromUsable(status.Capacity.TotalBytes, &status)
 	o.results.OldTotalBytes = oldTotal
 	o.results.NewTotalBytes = newTotal
 	o.results.ProvisionedBytes = provisioned
 
 	if newTotal < provisioned {
-		return fmt.Errorf(
+		return o.refuseCapacity(
 			"the flipped sizing yields %d raw bytes of total capacity, less than the %d raw bytes already "+
 				"provisioned; raise spec.dynamicTemplate.containerCapacity (or numDrives x driveCapacity) "+
 				"before migrating", newTotal, provisioned)
 	}
+
+	live, err := o.liveDriveCapacities(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	perContainer := migrationPerContainerBytes(cluster.Spec.Dynamic)
+	override := map[string]int64{}
+	step := 0
+	for i := range o.results.Containers {
+		state := &o.results.Containers[i]
+		if state.Phase != CampaignPhasePending {
+			continue
+		}
+		step++
+		override[state.Container] = 0
+		if usable := usableWith(live, override, &status); usable < provisionedUsable {
+			remedy := "raise spec.dynamicTemplate.containerCapacity (or numDrives x driveCapacity) before migrating"
+			if step == 1 {
+				remedy = "the current cluster cannot lose this container; free capacity before migrating"
+			}
+			return o.refuseCapacity("phasing out %s (migration step %d) would leave %d usable bytes, less than the %d provisioned; %s",
+				state.Container, step, usable, provisionedUsable, remedy)
+		}
+		override[state.Container] = perContainer
+	}
+
 	o.results.CapacityChecked = true
 	if newTotal < oldTotal {
 		util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, migrateDriveSharingEventReasonCapacityShrinks,
@@ -565,6 +604,18 @@ func (o *MigrateToDriveSharingOperation) checkCapacity(ctx context.Context, clus
 					"covers the %d raw bytes provisioned today", o.results.Cluster, oldTotal, newTotal, provisioned))
 	}
 	return nil
+}
+
+// A capacity refusal needs a spec or capacity change, so refuseCapacity warns at once rather than after the
+// parked-warning delay, and only once per operation.
+func (o *MigrateToDriveSharingOperation) refuseCapacity(format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	if !o.results.CapacityRefusalWarned {
+		util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, migrateDriveSharingEventReasonCapacityRefused,
+			consts.ActionMigrateToDriveSharing, msg)
+		o.results.CapacityRefusalWarned = true
+	}
+	return errors.New(msg)
 }
 
 // rawBytesFromUsable inflates a usable-capacity reading from weka status to raw drive capacity,
@@ -585,11 +636,96 @@ func migrationNewTotalBytes(template *weka.WekaClusterTemplate) int64 {
 	if template == nil {
 		return 0
 	}
+	return int64(template.DriveContainers) * migrationPerContainerBytes(template)
+}
+
+// migrationPerContainerBytes is the raw capacity of one drive container under the flipped sizing.
+func migrationPerContainerBytes(template *weka.WekaClusterTemplate) int64 {
+	if template == nil {
+		return 0
+	}
 	perContainerGiB := template.ContainerCapacity
 	if perContainerGiB == 0 {
 		perContainerGiB = template.NumDrives * template.DriveCapacity
 	}
-	return int64(template.DriveContainers) * int64(perContainerGiB) * gibBytes
+	return int64(perContainerGiB) * gibBytes
+}
+
+// driveContainerCapacity is one drive container's failure domain and live raw drive capacity.
+type driveContainerCapacity struct {
+	name  string
+	fd    string
+	bytes int64
+}
+
+// liveDriveCapacities reads the raw drive capacity weka holds for each of the cluster's drive
+// containers. A container that has not joined weka counts as empty.
+func (o *MigrateToDriveSharingOperation) liveDriveCapacities(ctx context.Context, cluster *weka.WekaCluster) ([]driveContainerCapacity, error) {
+	containers, err := o.listDriveContainers(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	drives, err := o.clusterDrives(ctx, cluster)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list the cluster's drives")
+	}
+	bytesByID := map[int]int64{}
+	for _, d := range drives {
+		id, attached, err := d.OwnerContainerId()
+		if err != nil {
+			return nil, err
+		}
+		if !attached {
+			continue
+		}
+		// A missing size would shrink the live model and, through the scaling to weka's total, inflate
+		// every estimate.
+		if d.SizeBytes <= 0 {
+			return nil, fmt.Errorf("weka reports no size for a drive of weka container %d", id)
+		}
+		bytesByID[id] += d.SizeBytes
+	}
+	out := make([]driveContainerCapacity, 0, len(containers))
+	for i := range containers {
+		c := &containers[i]
+		// Containers sharing a failure domain must be summed: counting them as separate failure
+		// domains overstates usable capacity. Without an explicit one, weka's failure domain is the host.
+		entry := driveContainerCapacity{name: c.Name, fd: "container/" + c.Name}
+		if c.Status.Allocations != nil && c.Status.Allocations.FailureDomain != nil {
+			entry.fd = "fd/" + *c.Status.Allocations.FailureDomain
+		} else if node := c.GetNodeAffinity(); node != "" {
+			entry.fd = "node/" + string(node)
+		}
+		if c.Status.ClusterContainerID != nil {
+			entry.bytes = bytesByID[*c.Status.ClusterContainerID]
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// usableWith is the usable capacity of the cluster's live drive containers with the capacities in
+// override substituted, under the cluster's live stripe and hot spare. The model is scaled by weka's
+// own total over the model's figure for the live cluster: weka's overheads (metadata, rounding) are
+// not modelled, so only the model's change from the live state is trusted, not its absolute value.
+func usableWith(containers []driveContainerCapacity, override map[string]int64, status *services.WekaStatusResponse) int64 {
+	model := func(override map[string]int64) int64 {
+		perFD := map[string]int64{}
+		for _, c := range containers {
+			bytes, ok := override[c.name]
+			if !ok {
+				bytes = c.bytes
+			}
+			perFD[c.fd] += bytes
+		}
+		return capacityplanner.UsableBytes(slices.Collect(maps.Values(perFD)), status.StripeWidth, status.RedundancyLevel, status.HotSpare)
+	}
+	estimate := model(override)
+	live := model(nil)
+	if live <= 0 || status.Capacity.TotalBytes <= 0 {
+		return estimate
+	}
+	return int64(float64(estimate) * float64(status.Capacity.TotalBytes) / float64(live))
 }
 
 // ---------------------------------------------------------------------------
@@ -651,15 +787,21 @@ func (o *MigrateToDriveSharingOperation) startPending(ctx context.Context, idx i
 
 	status, err := o.wekaStatus(ctx, o.cluster)
 	if err != nil {
-		return o.parkOnErr(ctx, state, "fetch weka status for capacity headroom", err)
+		return o.parkOnErr(ctx, state, "fetch weka status for the capacity gate", err)
 	}
-	// state.CapacityBytes is the container's raw drive capacity, so the usable headroom weka
-	// reports is inflated to raw before the comparison.
-	headroom := rawBytesFromUsable(status.Capacity.UnprovisionedBytes, &status)
-	if headroom < state.CapacityBytes {
-		state.Reason = fmt.Sprintf(
-			"not enough headroom to phase out %s: %d raw bytes unprovisioned, %d needed for its drives",
-			state.Container, headroom, state.CapacityBytes)
+	if status.StripeWidth <= 0 {
+		state.Reason = "weka status reports no stripe width; cannot evaluate the capacity gate"
+		return o.parkNode(ctx, state)
+	}
+	live, err := o.liveDriveCapacities(ctx, o.cluster)
+	if err != nil {
+		return o.parkOnErr(ctx, state, "read live drive capacities", err)
+	}
+	// Re-read every time: data written mid-migration raises what the remaining drives must hold.
+	provisioned := status.Capacity.TotalBytes - status.Capacity.UnprovisionedBytes
+	if usable := usableWith(live, map[string]int64{state.Container: 0}, &status); usable < provisioned {
+		state.Reason = fmt.Sprintf("phasing out %s would leave %d usable bytes, %d provisioned",
+			state.Container, usable, provisioned)
 		return o.parkNode(ctx, state)
 	}
 	o.results.Blocked = nil

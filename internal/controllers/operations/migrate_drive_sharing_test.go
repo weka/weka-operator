@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/weka/weka-operator/internal/capacityplanner"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
@@ -101,6 +103,9 @@ func newMigrationOp(t *testing.T, c client.Client, owner *weka.WekaManualOperati
 			}}, nil
 		},
 		containerDrives: func(context.Context, *weka.WekaCluster, int) ([]weka.Drive, error) {
+			return nil, nil
+		},
+		clusterDrives: func(context.Context, *weka.WekaCluster) ([]services.ClusterDrive, error) {
 			return nil, nil
 		},
 		proxyDrives: func(context.Context, weka.NodeName, *weka.WekaContainer) ([]ssdproxy.PhysicalDrive, error) {
@@ -417,30 +422,203 @@ func TestRecordDriveInventoryFailsClosedWhenCapacityIsUnknown(t *testing.T) {
 	}
 }
 
-func TestStartPendingParksWithoutHeadroom(t *testing.T) {
+const migrationTestTiB = 1024 * gibBytes
+
+// joinedDriveContainers builds one joined exclusive drive container per size, in its own failure
+// domain, with clusterDrives reporting each one's raw capacity by weka container id, in both CLI schemas.
+func joinedDriveContainers(sizes ...int64) ([]weka.WekaContainer, func(context.Context, *weka.WekaCluster) ([]services.ClusterDrive, error)) {
+	containers := make([]weka.WekaContainer, len(sizes))
+	for i := range sizes {
+		id := i
+		fd := fmt.Sprintf("fd-%d", i)
+		containers[i] = exclusiveDriveContainer(fmt.Sprintf("drive-%d", i))
+		containers[i].Status.ClusterContainerID = &id
+		containers[i].Status.Allocations = &weka.ContainerAllocations{Drives: []string{fmt.Sprintf("S%d", i)}, FailureDomain: &fd}
+	}
+	drives := func(context.Context, *weka.WekaCluster) ([]services.ClusterDrive, error) {
+		// One drive attached to no container, which must not count.
+		out := []services.ClusterDrive{{SizeBytes: 100 * migrationTestTiB}}
+		for id, size := range sizes {
+			if id%2 == 0 {
+				out = append(out, services.ClusterDrive{SizeBytes: size, HostId: fmt.Sprintf("HostId<%d>", id)})
+			} else {
+				out = append(out, services.ClusterDrive{SizeBytes: size, Container: &id})
+			}
+		}
+		return out, nil
+	}
+	return containers, drives
+}
+
+// migrationStatus reports total usable bytes as weka does; modelTotal gives the model's own figure
+// for the live failure domains, so the gate's scaling factor is 1.
+func migrationStatus(total int64, data, protection int, provisioned int64) func(context.Context, *weka.WekaCluster) (services.WekaStatusResponse, error) {
+	return func(context.Context, *weka.WekaCluster) (services.WekaStatusResponse, error) {
+		return services.WekaStatusResponse{StripeWidth: data, RedundancyLevel: protection, Capacity: services.WekaStatusCapacity{
+			TotalBytes: total, UnprovisionedBytes: total - provisioned,
+		}}, nil
+	}
+}
+
+func modelTotal(sizes ...int64) int64 { return capacityplanner.UsableBytes(sizes, 3, 2, 0) }
+
+// The gate models the failure domains left after the phase-out, so a large shrink with little data
+// provisioned still proceeds while one that cannot hold the data parks.
+func TestStartPendingGatesOnUsableCapacityAfterThePhaseOut(t *testing.T) {
 	withOperatorNamespace(t, migrationTestNamespace)
 
-	container := exclusiveDriveContainer("drive-0")
-	container.Status.Allocations = &weka.ContainerAllocations{Drives: []string{"S1"}}
-	node := migrationNode(map[string]string{
-		consts.AnnotationWekaFullDrives: `[{"serial":"S1","capacity_gib":500}]`,
-	})
-	c := newMigrationFakeClient(t, migrationCluster(), node, &container)
+	// 4 x 2 TiB + 2 x 28 TiB at 3+2: without drive-0 the stripe depth is 2 TiB, 5.4 TiB usable.
+	sizes := []int64{2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB,
+		2 * migrationTestTiB, 28 * migrationTestTiB, 28 * migrationTestTiB}
+	containers, drives := joinedDriveContainers(sizes...)
+	live := modelTotal(sizes...)
+	for _, tc := range []struct {
+		name        string
+		total       int64
+		provisioned int64
+		wantPhase   string
+	}{
+		{"just fits", live, 54*migrationTestTiB/10 - gibBytes, CampaignPhaseInFlight},
+		{"just does not fit", live, 54*migrationTestTiB/10 + gibBytes, CampaignPhasePending},
+		// Weka reporting 20% more than the model scales the estimate to 6.48 TiB.
+		{"fits once scaled to weka's total", live * 12 / 10, 6 * migrationTestTiB, CampaignPhaseInFlight},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newMigrationFakeClient(t, migrationCluster(), migrationNode(nil), &containers[0])
+			op := newMigrationOp(t, c, &weka.WekaManualOperation{}, containers)
+			op.cluster = migrationCluster()
+			op.clusterDrives = drives
+			op.containerDrives = func(_ context.Context, _ *weka.WekaCluster, id int) ([]weka.Drive, error) {
+				return []weka.Drive{{Uuid: fmt.Sprintf("u%d", id), SerialNumber: fmt.Sprintf("S%d", id), SizeBytes: sizes[id]}}, nil
+			}
+			op.wekaStatus = migrationStatus(tc.total, 3, 2, tc.provisioned)
+			op.results.Containers = []MigrateToDriveSharingContainerState{
+				{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhasePending},
+			}
 
-	op := newMigrationOp(t, c, &weka.WekaManualOperation{}, []weka.WekaContainer{container})
-	op.cluster = migrationCluster()
-	op.results.Containers = []MigrateToDriveSharingContainerState{
-		{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhasePending},
+			asMigrationWaitError(t, op.startPending(context.Background(), 0))
+
+			state := op.results.Containers[0]
+			if state.Phase != tc.wantPhase {
+				t.Fatalf("phase = %q (reason %q), want %q", state.Phase, state.Reason, tc.wantPhase)
+			}
+			if tc.wantPhase == CampaignPhasePending && !strings.Contains(state.Reason, "would leave") {
+				t.Errorf("reason = %q, want it to name the usable capacity left", state.Reason)
+			}
+		})
+	}
+}
+
+// A refusal warns once even when an earlier, unrelated park already set BlockedSince.
+func TestPlanWarnsOnceOnACapacityRefusalAfterAnEarlierPark(t *testing.T) {
+	withOperatorNamespace(t, migrationTestNamespace)
+
+	sizes := []int64{2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB,
+		2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB}
+	containers, drives := joinedDriveContainers(sizes...)
+	cluster := migrationCluster()
+	cluster.Spec.Dynamic = &weka.WekaClusterTemplate{DriveContainers: 6, ContainerCapacity: 1024}
+	recorder := events.NewFakeRecorder(20)
+	op := newMigrationOp(t, newMigrationFakeClient(t, cluster, migrationNode(nil)), &weka.WekaManualOperation{}, containers)
+	op.recorder = recorder
+	op.clusterDrives = drives
+	op.wekaStatus = migrationStatus(modelTotal(sizes...), 3, 2, 3*migrationTestTiB)
+	earlier := metav1.Now()
+	op.results.BlockedSince = &earlier
+
+	asMigrationWaitError(t, op.Plan(context.Background()))
+	if len(recorder.Events) != 1 {
+		t.Fatalf("events = %d, want 1 refusal (results.Err %q)", len(recorder.Events), op.results.Err)
+	}
+	if event := <-recorder.Events; !strings.Contains(event, migrateDriveSharingEventReasonCapacityRefused) {
+		t.Fatalf("event = %q, want %s", event, migrateDriveSharingEventReasonCapacityRefused)
+	}
+	asMigrationWaitError(t, op.Plan(context.Background()))
+	if len(recorder.Events) != 0 {
+		t.Errorf("events on the repeat = %d, want 0", len(recorder.Events))
+	}
+}
+
+// An attached drive without a size fails the read instead of shrinking its container in the model.
+func TestLiveDriveCapacitiesRejectsADriveWithoutASize(t *testing.T) {
+	containers, _ := joinedDriveContainers(2 * migrationTestTiB)
+	op := newMigrationOp(t, newMigrationFakeClient(t), &weka.WekaManualOperation{}, containers)
+	op.clusterDrives = func(context.Context, *weka.WekaCluster) ([]services.ClusterDrive, error) {
+		return []services.ClusterDrive{{HostId: "HostId<0>"}}, nil
 	}
 
-	err := op.startPending(context.Background(), 0)
-
-	asMigrationWaitError(t, err)
-	if op.results.Containers[0].Phase != CampaignPhasePending {
-		t.Errorf("phase = %q, want it left Pending when the gate refuses", op.results.Containers[0].Phase)
+	if _, err := op.liveDriveCapacities(context.Background(), migrationCluster()); err == nil {
+		t.Fatal("want an error for an attached drive with no size")
 	}
-	if !strings.Contains(op.results.Containers[0].Reason, "headroom") {
-		t.Errorf("reason = %q, want it to name the missing headroom", op.results.Containers[0].Reason)
+}
+
+// Two containers in one failure domain count as one: 6 containers in 5 failure domains at 3+2 must
+// not be modelled as 6 failure domains.
+func TestUsableWithSumsContainersSharingAFailureDomain(t *testing.T) {
+	const size = 2 * migrationTestTiB
+	containers, drives := joinedDriveContainers(size, size, size, size, size, size)
+	shared := "fd-4"
+	containers[5].Status.Allocations.FailureDomain = &shared
+	op := newMigrationOp(t, newMigrationFakeClient(t), &weka.WekaManualOperation{}, containers)
+	op.clusterDrives = drives
+
+	caps, err := op.liveDriveCapacities(context.Background(), migrationCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := services.WekaStatusResponse{StripeWidth: 3, RedundancyLevel: 2, Capacity: services.WekaStatusCapacity{
+		TotalBytes: modelTotal(size, size, size, size, 2*size),
+	}}
+	got := usableWith(caps, map[string]int64{"drive-0": size / 2}, &status)
+	if want := modelTotal(size/2, size, size, size, 2*size); got != want {
+		t.Errorf("usable with drive-0 halved = %d, want %d from 5 failure domains", got, want)
+	}
+}
+
+// The start check walks the planned order: migrated containers at the new size, the current one
+// gone, the rest live. Six 2 TiB containers shrunk to 1 TiB at 3+2 first dip at step 2: five
+// failure domains left, the smallest 1 TiB, so 2.7 TiB usable.
+func TestCheckCapacityModelsEveryIntermediateStep(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		newGiB      int
+		provisioned int64
+		wantRefusal string
+	}{
+		{"shrink that fits midway", 1024, 2 * migrationTestTiB, ""},
+		{"shrink that cannot fit midway", 1024, 3 * migrationTestTiB, "drive-1 (migration step 2)"},
+		{"no shrink", 2048, 3 * migrationTestTiB, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sizes := []int64{2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB,
+				2 * migrationTestTiB, 2 * migrationTestTiB, 2 * migrationTestTiB}
+			containers, drives := joinedDriveContainers(sizes...)
+			cluster := migrationCluster()
+			cluster.Spec.Dynamic = &weka.WekaClusterTemplate{DriveContainers: 6, ContainerCapacity: tc.newGiB}
+			op := newMigrationOp(t, newMigrationFakeClient(t), &weka.WekaManualOperation{}, containers)
+			op.clusterDrives = drives
+			op.wekaStatus = migrationStatus(modelTotal(sizes...), 3, 2, tc.provisioned)
+			for i := range containers {
+				op.results.Containers = append(op.results.Containers, MigrateToDriveSharingContainerState{
+					Node: migrationTestNode, Container: containers[i].Name, Phase: CampaignPhasePending,
+				})
+			}
+
+			err := op.checkCapacity(context.Background(), cluster)
+
+			if tc.wantRefusal == "" {
+				if err != nil || !op.results.CapacityChecked {
+					t.Fatalf("err = %v, checked = %v; want the check to pass", err, op.results.CapacityChecked)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantRefusal) {
+				t.Fatalf("err = %v, want a capacity refusal naming %q", err, tc.wantRefusal)
+			}
+			if op.results.CapacityChecked {
+				t.Error("CapacityChecked latched despite the refusal")
+			}
+		})
 	}
 }
 

@@ -37,6 +37,9 @@ type MigrateToDriveSharingResult struct {
 	// CapacityChecked latches the one-off capacity sanity check so it is not re-run (and its
 	// shrink warning not re-emitted) once it has passed.
 	CapacityChecked bool `json:"capacityChecked,omitempty"`
+	// CapacityRefusalWarned keeps the capacity refusal to one event per operation, independent of
+	// other parks setting BlockedSince.
+	CapacityRefusalWarned bool `json:"capacityRefusalWarned,omitempty"`
 
 	Blocked []ClusterVerdict `json:"blocked,omitempty"`
 	CampaignStatus
