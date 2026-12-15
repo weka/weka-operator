@@ -95,6 +95,11 @@ IMAGES=$(printf '%s\n' "${images[@]}") IMG=$manager_image yq -i '
   .spec.relatedImages += (strenv(IMAGES) | split("\n") | to_entries | map({"name": "image-" + (.key | tostring), "image": .value}))
   | .metadata.annotations.containerImage = strenv(IMG)' "$csv"
 
+# operator-sdk drops webhookdefinitions because the chart renders no ValidatingWebhookConfiguration;
+# they are generated from the operator's own VWC definition instead.
+WEBHOOKS=$(go run ./cmd/olm-webhookdefs) \
+  yq -i '.spec.webhookdefinitions = env(WEBHOOKS)' "$csv"
+
 # alm-examples is only known after generation: operator-sdk rebuilds it from config/samples.
 EXAMPLES=$EXAMPLES yq -i '.metadata.annotations."alm-examples" = strenv(EXAMPLES)' "$csv"
 

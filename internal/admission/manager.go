@@ -59,7 +59,7 @@ func NewWebhookManager(c client.Client, cfg config.WebhookConfig, namespace stri
 	}
 }
 
-func (m *WebhookManager) EnsureCertificates(ctx context.Context) error {
+func (m *WebhookManager) ensureCertificates(ctx context.Context) error {
 	caBundle, err := m.ensureCertSecret(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to ensure cert secret: %w", err)
@@ -69,6 +69,32 @@ func (m *WebhookManager) EnsureCertificates(ctx context.Context) error {
 		return fmt.Errorf("failed to ensure webhook configuration: %w", err)
 	}
 
+	return nil
+}
+
+// Prepare readies the webhook server's certs and VWC, or under OLM only cleans up self-managed leftovers.
+func (m *WebhookManager) Prepare(ctx context.Context) error {
+	if m.config.OLMManaged {
+		return m.removeSelfManaged(ctx)
+	}
+	return m.ensureCertificates(ctx)
+}
+
+// removeSelfManaged deletes the VWC and cert Secret that a self-managed install
+// created. Under OLM the VWC is OLM's own (generated name), and the old one
+// would keep failurePolicy=Fail pointing at a Service that no longer exists.
+func (m *WebhookManager) removeSelfManaged(ctx context.Context) error {
+	vwc := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: m.config.WebhookName},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: m.config.SecretName, Namespace: m.namespace},
+	}
+	for _, obj := range []client.Object{vwc, secret} {
+		if err := client.IgnoreNotFound(m.client.Delete(ctx, obj)); err != nil {
+			return fmt.Errorf("failed to delete self-managed %T %s: %w", obj, obj.GetName(), err)
+		}
+	}
 	return nil
 }
 

@@ -270,6 +270,7 @@ type WebhookConfig struct {
 	ServiceName string
 	WebhookName string
 	Port        int
+	OLMManaged  bool
 }
 
 // AdmissionControlConfig is the master switch. Enabled=false deletes the
@@ -758,16 +759,20 @@ func ConfigureEnv(ctx context.Context) {
 	Config.EvictedPodCleanupInterval = getDurationEnvOrDefault("EVICTED_POD_CLEANUP_INTERVAL", 2*time.Minute)
 
 	// Webhook deployment configuration
-	Config.Webhook.CertDir = getEnvOrDefault("WEBHOOK_CERT_DIR", "/tmp/k8s-webhook-server/serving-certs")
+	Config.Webhook.CertDir = getEnvOrDefault("WEBHOOK_CERT_DIR", DefaultWebhookCertDir)
 	Config.Webhook.SecretName = getEnvOrDefault("WEBHOOK_SECRET_NAME", "weka-operator-webhook-server-cert")
 	Config.Webhook.ServiceName = getEnvOrDefault("WEBHOOK_SERVICE_NAME", "weka-operator-webhook-service")
 	Config.Webhook.WebhookName = getEnvOrDefault("WEBHOOK_NAME", "weka-operator-validating-webhook-configuration")
-	Config.Webhook.Port = getIntEnvOrDefault("WEBHOOK_PORT", 9443)
+	Config.Webhook.Port = getIntEnvOrDefault("WEBHOOK_PORT", DefaultWebhookPort)
+	// OLM sets OPERATOR_CONDITION_NAME on every deployment of a CSV; it then owns the webhook Service, serving cert and
+	// ValidatingWebhookConfiguration from the CSV webhookdefinitions, which Helm installs do not have.
+	Config.Webhook.OLMManaged = os.Getenv("OPERATOR_CONDITION_NAME") != ""
 
 	// Admission control: master switch. When false the operator removes
 	// the ValidatingWebhookConfiguration on startup and skips the webhook
 	// server entirely.
 	Config.AdmissionControl.Enabled = getBoolEnvOrDefault("ADMISSION_CONTROL_ENABLED", true)
+	applyOLMWebhookMode()
 
 	// Admission policies: global posture + per-policy overrides.
 	Config.AdmissionPolicies.Mode = strings.ToLower(getEnvOrDefault("ADMISSION_POLICIES_MODE", "relaxed"))
@@ -782,6 +787,31 @@ func ConfigureEnv(ctx context.Context) {
 // loadAdmissionPolicyOverrides parses ADMISSION_POLICIES_OVERRIDES (a JSON
 // object keyed by policy ID, e.g. `{"cluster_min_drives_feasibility":"warn"}`).
 // Unknown keys / invalid values are caught later by ValidateRegistry().
+// The webhook defaults are also what OLM fixes for a CSV webhookdefinition: it forwards to this port and mounts the
+// serving cert in this directory.
+const (
+	DefaultWebhookPort    = 9443
+	DefaultWebhookCertDir = "/tmp/k8s-webhook-server/serving-certs"
+)
+
+// applyOLMWebhookMode keeps the operator serving what OLM's webhook configurations (failurePolicy Fail) point at:
+// disabling admission or moving the port or cert dir would make every write to the Weka CRs fail.
+func applyOLMWebhookMode() {
+	if !Config.Webhook.OLMManaged {
+		return
+	}
+	if !Config.AdmissionControl.Enabled {
+		klog.Info("ignoring ADMISSION_CONTROL_ENABLED=false: OLM owns the admission webhooks")
+		Config.AdmissionControl.Enabled = true
+	}
+	if Config.Webhook.Port != DefaultWebhookPort || Config.Webhook.CertDir != DefaultWebhookCertDir {
+		klog.Infof("ignoring WEBHOOK_PORT=%d/WEBHOOK_CERT_DIR=%s: OLM fixes them to %d/%s",
+			Config.Webhook.Port, Config.Webhook.CertDir, DefaultWebhookPort, DefaultWebhookCertDir)
+		Config.Webhook.Port = DefaultWebhookPort
+		Config.Webhook.CertDir = DefaultWebhookCertDir
+	}
+}
+
 func loadAdmissionPolicyOverrides(raw string) map[string]string {
 	out := map[string]string{}
 	if strings.TrimSpace(raw) == "" {
