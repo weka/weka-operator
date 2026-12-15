@@ -21,9 +21,8 @@ campaign for one cluster, not a recurring `WekaPolicy`.
   spec change alone — see the [Proxy sub-phase](#3-signing-and-4-proxy) below.
 - **The cluster is healthy**: overall status `OK`, fully protected, and every drive `ACTIVE`. The
   same health bar the [per-container gate](#1-gate) re-checks before every container it touches.
-- **Enough unprovisioned capacity to phase out one drive container's drives at a time.** The
-  cluster keeps running on its remaining containers while one is drained; there must be headroom
-  to absorb that container's drives being briefly gone.
+- **Enough capacity to phase out one drive container at a time**: at every step the remaining
+  failure domains must still hold what is provisioned (see [capacity sanity](#what-each-run-does)).
 - **The cluster's new total capacity, once sized for drive sharing, must be at least what's
   currently provisioned.** Undersizing the sharing-mode fields below is caught before anything is
   touched (see [capacity sanity](#what-each-run-does)), but only if it isn't below what's actually
@@ -131,10 +130,16 @@ See [After migration](#after-migration): create the shared `sign-drives` policy,
 6. **Capacity sanity** — compares the cluster's new total capacity under the drive-sharing sizing
    fields against currently provisioned bytes (`GetWekaStatus()`). Sizing fields are raw capacity
    while weka reports usable bytes, so the provisioned figure is converted to raw with the cluster's
-   own stripe width, protection level and hot-spare count before comparing (the headroom check in
-   the Gate sub-phase does the same). Parks if the new total would be
-   *less* than what's provisioned; emits a one-off Warning if the new total is merely less than the
-   *old* total (smaller cluster, still enough headroom).
+   own stripe width, protection level and hot-spare count before comparing. Parks if the new total
+   would be *less* than what's provisioned. It then walks the planned order and models the usable
+   capacity at each step — containers already migrated at the new per-container capacity, the
+   current one gone, the rest at their live drive sizes from weka — and parks, naming the
+   container and step, if any step would hold less than the usable bytes provisioned. The model is
+   described under the [Gate sub-phase](#1-gate). The walk assumes each replacement lands in its
+   predecessor's failure domain; a replacement placed elsewhere is caught by the per-container gate,
+   which re-evaluates the live state before each container.
+   Emits a one-off Warning if the new total is merely less than the *old* total (smaller cluster,
+   still enough capacity).
 7. **Migrate one container at a time** through [five sub-phases](#the-per-container-sub-phases) —
    **never more than one container `InFlight`.**
 8. **Move to the next, then finish** — once a container's replacement is verified `Done`, the next
@@ -155,8 +160,15 @@ survives an operator restart.
 
 The same per-cluster health checks [rotate-ssdproxy's cross-cluster gate](rotate-ssdproxy.md#the-cross-cluster-gate)
 uses — fully protected, `MovingData: false`, healthy overall status, every drive `ACTIVE`, drive and
-compute availability above the upgrade thresholds — plus a **headroom check**: unprovisioned
-capacity must cover this container's own drives being taken offline. **Fail-closed**: an
+compute availability above the upgrade thresholds — plus a **capacity check**: the cluster without
+this container's drives must still hold the usable bytes provisioned now (re-read every time, since
+data can grow mid-migration). Usable capacity is modelled from each drive container's live drive
+sizes in weka (one `weka cluster drive` listing per check), summed per failure domain (the node
+when the cluster sets none): the hot-spare count of largest failure domains is dropped, each stripe
+places at most one chunk per failure domain, and WEKA's ~10% reserve is applied. The estimate is
+then scaled by weka's reported total over the model's figure for the live cluster, so overheads the
+model does not know cancel out and only its change from the live state counts. Otherwise it parks with "phasing out X would
+leave Y usable bytes, Z provisioned". **Fail-closed**: an
 unevaluated or errored verdict blocks. Before the first mutation happens, the container's node,
 name, drive serials, drive UUIDs, and total drive capacity are recorded into `status.result` — the
 container object itself is deleted moments later and is the only other place that information
@@ -332,6 +344,7 @@ so check the drain's real progress via cluster rebuild status before treating it
 | `DriveSharingMigrationBlocked` | Warning | A `Pending` container blocked past the threshold above | Operation |
 | `DriveSharingMigrationStalled` | Warning | An `InFlight` container hasn't finished past the threshold above; message names the current `subPhase` | Operation |
 | `DriveSharingMigrationReplacementElsewhere` | Warning | The verified replacement landed on a different node than the one drained; message names both nodes | Operation and `WekaCluster` |
+| `DriveSharingMigrationCapacityRefused` | Warning | The [capacity sanity](#what-each-run-does) check refuses to start; the message names the step and the remedy. Fires at once, once per operation; not for read failures | Operation |
 | `DriveSharingMigrationCapacityShrinks` | Warning | Once, from the [capacity sanity](#what-each-run-does) check: the new total capacity is less than the old one but still covers what is provisioned. Informational; the campaign proceeds | Operation |
 
 ## Escape hatches

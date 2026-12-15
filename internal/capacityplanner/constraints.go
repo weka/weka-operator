@@ -2,6 +2,7 @@ package capacityplanner
 
 import (
 	"math"
+	"slices"
 )
 
 // constraints.go holds pure capacity helpers for the clusterCapacity planner (planner.go).
@@ -23,6 +24,36 @@ func RawCapacityGiB(clusterCapGiB, sw, rl, hs int) int {
 	}
 	// Float arithmetic so fractional factors aren't truncated by integer division first.
 	return int(float64(clusterCapGiB) * float64(sw+rl+hs) / float64(sw) / 0.9)
+}
+
+// UsableBytes estimates the usable capacity of a cluster whose failure domains hold fdRaw raw bytes
+// each, for a data+protection stripe and hotSpare failure domains. A stripe places at most one chunk
+// per failure domain, so small failure domains cap how much of the large ones is usable. The
+// hotSpare largest failure domains are dropped, and WEKA's ~10% reserve is applied as in
+// RawCapacityGiB.
+func UsableBytes(fdRaw []int64, data, protection, hotSpare int) int64 {
+	width := data + protection
+	if data <= 0 {
+		return 0
+	}
+	caps := slices.Sorted(slices.Values(fdRaw))
+	caps = caps[:max(len(caps)-hotSpare, 0)]
+	if len(caps) < width {
+		return 0
+	}
+	// The per-failure-domain stripe depth S is the largest S with sum(min(cap_i, S)) >= width*S.
+	// Capping the k largest failure domains at S gives S <= sum(the rest)/(width-k); S is the
+	// tightest of those bounds.
+	var rest int64
+	for _, c := range caps {
+		rest += c
+	}
+	depth := int64(math.MaxInt64)
+	for k := 0; k < width; k++ {
+		depth = min(depth, rest/int64(width-k))
+		rest -= caps[len(caps)-1-k]
+	}
+	return depth * int64(data) / 10 * 9
 }
 
 // CapacityShort reports whether current is below desired by more than the relative deadband (desired ×
