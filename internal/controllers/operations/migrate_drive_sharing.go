@@ -24,6 +24,7 @@ import (
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
 	"github.com/weka/weka-operator/internal/consts"
+	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/pkg/domain"
 	"github.com/weka/weka-operator/internal/services"
@@ -364,7 +365,55 @@ func (o *MigrateToDriveSharingOperation) requireMigrationSpec(cluster *weka.Weka
 			"cluster %s is missing annotation %s: %s; set it to confirm the sizing-mode migration",
 			o.results.Cluster, consts.AnnotationSizingModeMigration, consts.SizingModeMigrationDriveSharing)
 	}
-	return nil
+	// Only before the first drain: a campaign already under way must not be stranded by a later spec edit.
+	if indexOfPhase(o.results.Containers, CampaignPhaseInFlight) >= 0 || indexOfPhase(o.results.Containers, CampaignPhaseDone) >= 0 {
+		return nil
+	}
+	return requireDriveTypesSplit(o.results.Cluster, cluster.Spec.Dynamic)
+}
+
+// requireDriveTypesSplit refuses a containerCapacity target whose TLC/QLC split is implicit or
+// below the allocator's per-type minimum. Migration re-signs only the migrated container's own
+// drives as shared, so a type those drives lack leaves the replacement Pending mid-campaign.
+func requireDriveTypesSplit(clusterName string, template *weka.WekaClusterTemplate) error {
+	if template.ContainerCapacity <= 0 {
+		return nil
+	}
+	ratio := template.DriveTypesRatio
+	if ratio == nil {
+		return fmt.Errorf(
+			"cluster %s sets containerCapacity without spec.dynamicTemplate.driveTypesRatio, so its drive "+
+				"containers would take the chart default TLC/QLC split; set it explicitly, e.g. "+
+				"{tlc: 1, qlc: 0} for TLC-only nodes", clusterName)
+	}
+	cores := template.DriveCores
+	if cores == 0 {
+		var ok bool
+		// The cluster controller already reports a template it cannot derive cores for.
+		if cores, ok = allocator.DerivedDriveCores(template); !ok {
+			return nil
+		}
+	}
+	tlc, qlc := weka.GetTlcQlcCapacity(template.ContainerCapacity, ratio)
+	cons := allocator.CapacityConstraintsFromConfig()
+	binding, needed := capacityplanner.MinCapacityShortfall(tlc, qlc, cores, cons)
+	switch binding {
+	case "":
+		return nil
+	case "total", "drives":
+		return fmt.Errorf(
+			"cluster %s: containerCapacity %d GiB split by driveTypesRatio (TLC %d, QLC %d GiB) does not give "+
+				"%d drive cores a virtual drive of at least %d GiB each, with at least one of each type; raise containerCapacity or change driveTypesRatio",
+			clusterName, template.ContainerCapacity, tlc, qlc, cores, cons.MinChunkSizeGiB)
+	}
+	share := tlc
+	if binding == "QLC" {
+		share = qlc
+	}
+	return fmt.Errorf(
+		"cluster %s: containerCapacity %d GiB split by driveTypesRatio gives %s %d GiB, below the %d GiB "+
+			"that %d drive cores need; raise containerCapacity or the %s share of driveTypesRatio",
+		clusterName, template.ContainerCapacity, binding, share, needed, cores, binding)
 }
 
 func (o *MigrateToDriveSharingOperation) listDriveContainers(ctx context.Context, cluster *weka.WekaCluster) ([]weka.WekaContainer, error) {
@@ -1164,6 +1213,10 @@ func (o *MigrateToDriveSharingOperation) advanceRejoining(ctx context.Context, s
 	if replacement == nil {
 		state.Reason = fmt.Sprintf(
 			"waiting for the cluster controller to place a sharing drive container on node %s", state.Node)
+		// An unschedulable replacement has no node affinity yet, so findReplacement cannot see it.
+		if missing := o.missingSharedCapacity(ctx, state.Node); missing != "" {
+			state.Reason = missing
+		}
 		return o.parkNode(ctx, state)
 	}
 	state.Replacement = replacement.Name
@@ -1206,6 +1259,35 @@ func (o *MigrateToDriveSharingOperation) advanceRejoining(ctx context.Context, s
 	}
 	return lifecycle.NewWaitErrorWithDuration(
 		errors.New("drive container migrated, advancing to the next one"), campaignWaitDuration)
+}
+
+// missingSharedCapacity names the drive type the drained node cannot supply to a replacement sized by the
+// cluster template, the usual reason a replacement stays unschedulable; empty when nothing is short or the
+// node cannot be read.
+func (o *MigrateToDriveSharingOperation) missingSharedCapacity(ctx context.Context, nodeName weka.NodeName) string {
+	node := &corev1.Node{}
+	if err := o.client.Get(ctx, client.ObjectKey{Name: string(nodeName)}, node); err != nil {
+		return ""
+	}
+	template := o.cluster.Spec.Dynamic
+	tlc, qlc := weka.GetTlcQlcCapacity(template.ContainerCapacity, allocator.DriveTypesRatioOrDefault(template))
+	for _, need := range []struct {
+		typ      string
+		resource corev1.ResourceName
+		gib      int
+	}{
+		{"TLC", consts.ResourceSharedDrivesCapacity, tlc},
+		{"QLC", consts.ResourcesSharedDrivesCapacityQLC, qlc},
+	} {
+		offered := node.Status.Allocatable[need.resource]
+		if int64(need.gib) > offered.Value() {
+			return fmt.Sprintf(
+				"node %s offers %d GiB shared %s, but the replacement drive container needs %d GiB; sign the "+
+					"node's free %s drives as shared (sign-drives, device-serials, shared: true)",
+				nodeName, offered.Value(), need.typ, need.gib, need.typ)
+		}
+	}
+	return ""
 }
 
 // findReplacement resolves the sharing drive container that took this one's place: a sharing

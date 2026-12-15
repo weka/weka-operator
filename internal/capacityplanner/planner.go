@@ -521,8 +521,8 @@ func PlanCapacity(
 			case "total":
 				need = fmt.Sprintf("it needs at least %d GiB in total (%s)", needed, drives)
 			case "drives":
-				need = fmt.Sprintf("it needs %s, but its TLC and QLC split into only %d",
-					drives, n.TlcGiB/cons.MinChunkSizeGiB+n.QlcGiB/cons.MinChunkSizeGiB)
+				need = fmt.Sprintf("it needs %s, at least one of each type it holds, but its TLC and QLC split into %d TLC and %d QLC",
+					drives, n.TlcGiB/cons.MinChunkSizeGiB, n.QlcGiB/cons.MinChunkSizeGiB)
 			default:
 				need = fmt.Sprintf("with enforceMinDrivesPerTypePerCore=true it needs at least %d GiB of %s (%s)", needed, binding, drives)
 			}

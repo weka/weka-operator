@@ -234,6 +234,7 @@ The minimum drive count constraint behavior is controlled by the `enforceMinDriv
 **When `enforceMinDrivesPerTypePerCore: false` - Combined constraint:**
 - Total drives across both types must be at least `driveCores`
 - **Total capacity** ≥ `driveCores × 384 GiB`
+- Each active type still needs at least one 384 GiB drive (e.g. 256 GiB of QLC is refused)
 - More flexible, allows asymmetric distribution between types
 
 **Note:** When only one drive type is active (e.g., `qlc: 0`), both modes behave identically.
