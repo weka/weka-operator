@@ -16,16 +16,16 @@ set -euo pipefail
 
 create() {
   local resp code
-  # No retries: kubeContext "vm" is never locked (each execution gets its own cluster), so a
-  # retried POST the service already accepted would start a second execution and claim a second
-  # set of VMs; on a fixed context it would come back 409 and lose the execution's id.
+  # Posts again only on 409 VM_REQUEST_PENDING, which created nothing. Any other failure, a lost
+  # reply included, is never retried: on "vm" a POST the service already accepted would start a
+  # second execution and claim a second set of VMs; on a fixed context it would come back 409 and
+  # lose the execution's id.
   local deadline=$((SECONDS + ${VM_WAIT_MINUTES:-45} * 60))
   while true; do
     resp=$(curl -sS -w "\n%{http_code}" \
       -X POST "$WEKA_TESTING_SERVICE_URL/api/executions" -H "Content-Type: application/json" -d "$BODY")
     code=$(tail -n1 <<< "$resp")
     resp=$(sed '$d' <<< "$resp")
-    # Safe to post again: a 409 created nothing.
     [[ "$code" == 409 ]] && grep -q VM_REQUEST_PENDING <<< "$resp" && (( SECONDS + 120 <= deadline )) || break
     echo "[$(date -u '+%H:%M:%S')] another VM cluster is being requested, posting again in 2 min: $resp"
     sleep 120
