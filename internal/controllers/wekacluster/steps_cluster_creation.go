@@ -511,8 +511,9 @@ func (r *wekaClusterReconcilerLoop) BuildMissingContainers(ctx context.Context) 
 	// Only images advertising s3_off_path_forwarder get a forwarder; the rest keep getting envoy.
 	// Resolved here rather than in desiredRoleCounts so the flag is only fetched once S3 is actually
 	// wanted — GetFeatureFlags spawns an ad-hoc container and waits, which must not gate cluster forming.
+	clusterCreated := meta.IsStatusConditionTrue(r.cluster.Status.Conditions, condition.CondClusterCreated)
 	offPathForwarder := false
-	if r.s3Count(nums) > 0 && meta.IsStatusConditionTrue(r.cluster.Status.Conditions, condition.CondClusterCreated) {
+	if r.s3Count(nums) > 0 && clusterCreated {
 		featureFlags, err := r.GetFeatureFlags(ctx)
 		if err != nil {
 			return nil, err
@@ -543,6 +544,13 @@ func (r *wekaClusterReconcilerLoop) BuildMissingContainers(ctx context.Context) 
 		}
 		want["forwarder"] = max(want["forwarder"]-held, 0)
 	}
+	// Only roles with no act-as-daemonset mode: a daemonset cluster switched to explicit counts keeps its
+	// per-node drive, compute and s3 containers by design, and deleting a drive container starts a rebuild.
+	surplusEventCounts := map[string]int{
+		weka.WekaContainerModeNfs:          nums.Nfs,
+		weka.WekaContainerModeSmbw:         nums.Smbw,
+		weka.WekaContainerModeDataServices: nums.DataServices,
+	}
 	for _, role := range wekaContainerRoles {
 		if (role == weka.WekaContainerModeDrive && (daemonset || capacity)) || (role == weka.WekaContainerModeCompute && daemonset) ||
 			(role == weka.WekaContainerModeS3 && cluster.Spec.S3ActsAsDaemonset()) {
@@ -557,8 +565,16 @@ func (r *wekaClusterReconcilerLoop) BuildMissingContainers(ctx context.Context) 
 			continue
 		}
 
-		have := countHealthyByRole(ctx, r.containers, role)
+		healthy := healthyByRole(ctx, r.containers, role)
+		have := len(healthy)
 		if have >= want[role] {
+			if desired, ok := surplusEventCounts[role]; ok && clusterCreated {
+				if surplus := surplusCount(healthy, desired); surplus > 0 {
+					_ = r.RecordEventThrottledKeyed(v1.EventTypeWarning, "ContainersAboveDesired", role, consts.ActionBuildContainers, //nolint:errcheck // event is best effort
+						fmt.Sprintf("%s: %d active containers, spec wants %d; the operator never scales down, delete %d %s containers manually to shrink",
+							role, desired+surplus, desired, surplus, role), time.Minute)
+				}
+			}
 			continue
 		}
 
@@ -660,19 +676,28 @@ func (r *wekaClusterReconcilerLoop) desiredRoleCounts(nums allocator.IntPerWekaR
 	return want
 }
 
-// countHealthyByRole counts this cluster's healthy containers of one role. Unhealthy ones are excluded
+// healthyByRole returns this cluster's healthy containers of one role. Unhealthy ones are excluded
 // whatever the reason, so a replacement gets scheduled for them.
-func countHealthyByRole(ctx context.Context, containers []*weka.WekaContainer, role string) int {
-	count := 0
+func healthyByRole(ctx context.Context, containers []*weka.WekaContainer, role string) []*weka.WekaContainer {
+	var healthy []*weka.WekaContainer
 	for _, c := range containers {
-		if unhealthy, _, _ := utils.IsUnhealthy(ctx, c); unhealthy { //nolint:errcheck // error is intentionally ignored
-			continue
-		}
-		if c.Spec.Mode == role {
-			count++
+		if unhealthy, _, _ := utils.IsUnhealthy(ctx, c); !unhealthy && c.Spec.Mode == role { //nolint:errcheck // error is intentionally ignored
+			healthy = append(healthy, c)
 		}
 	}
-	return count
+	return healthy
+}
+
+// surplusCount is how many healthy containers exceed desired. Containers already being deleted or destroyed
+// are on their way out, so they do not count.
+func surplusCount(healthy []*weka.WekaContainer, desired int) int {
+	live := 0
+	for _, c := range healthy {
+		if !c.IsDeletingState() && !c.IsDestroyingState() {
+			live++
+		}
+	}
+	return max(live-desired, 0)
 }
 
 // buildRoleContainers is the count-based path for one role: build (want - have) containers from the template.

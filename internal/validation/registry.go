@@ -47,6 +47,7 @@ var (
 		&clusterSizingModeFlip{},
 		&clusterIpRanges{},
 		&clusterIpRangesCrossCluster{},
+		&clusterRoleCountDecrease{},
 	}
 	WekaContainerUpdate = []UpdateValidator{
 		&containerCoresDecrease{},

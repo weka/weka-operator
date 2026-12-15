@@ -769,3 +769,30 @@ func TestApplyPlannerDriveGrowth_SkipsCoresOnlyGrowth(t *testing.T) {
 		t.Errorf("NumCores = %d, want 2", c.Spec.NumCores)
 	}
 }
+
+func TestSurplusCount(t *testing.T) {
+	ctx := context.Background()
+	c := func(name string) *weka.WekaContainer {
+		return &weka.WekaContainer{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: weka.WekaContainerSpec{Mode: weka.WekaContainerModeNfs}}
+	}
+	deleting := c("nfs-deleting")
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	containers := []*weka.WekaContainer{c("nfs-a"), c("nfs-b"), c("nfs-c"), deleting}
+	healthy := func() []*weka.WekaContainer { return healthyByRole(ctx, containers, weka.WekaContainerModeNfs) }
+
+	for desired, exp := range map[int]int{0: 3, 1: 2, 2: 1, 3: 0, 4: 0} {
+		if got := surplusCount(healthy(), desired); got != exp {
+			t.Errorf("desired %d: surplus = %d, want %d", desired, got, exp)
+		}
+	}
+	// A container whose spec state is deleting or destroying is not counted as live.
+	for _, state := range []weka.ContainerState{weka.ContainerStateDeleting, weka.ContainerStateDestroying} {
+		containers[1].Spec.State = state
+		if got := surplusCount(healthy(), 2); got != 0 {
+			t.Errorf("%s: got %d, want 0", state, got)
+		}
+		if got := surplusCount(healthy(), 1); got != 1 {
+			t.Errorf("%s: got %d, want 1", state, got)
+		}
+	}
+}

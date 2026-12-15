@@ -35,5 +35,8 @@ is not inherited.
 checks new `spec.nfs`/`spec.smbw` `ipRanges` entries via `util.ParseIpRange` (nfs), `util.ParseSmbIpRanges` (smbw)
 and `util.IpRangesOverlap` (`pkg/util/ip.go`).
 
+`cluster_role_count_decrease.go` warns on a lowered container count; controller side:
+`ContainersAboveDesired` in `wekacluster/steps_cluster_creation.go`.
+
 `client_cpu_policy_core_ids.go` ties a client's `cpuPolicy` to `coreIds` / `nonDatapathCoreIds`;
 it is in `WekaClientUpdate`, whose validators also run on create with a nil old object.
