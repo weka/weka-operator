@@ -17,7 +17,10 @@ import (
 	globalconfig "github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
+	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/utils"
+	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services/kubernetes"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -83,8 +86,14 @@ func (r *wekaClusterReconcilerLoop) planClusterCapacity(ctx context.Context) (*c
 	// buildNodeInventoryFn is a test seam overriding only the node-listing step (nil in production, where
 	// the shared inventory.Collector is used — also the source for the weka-capacity dry-run CLI).
 	buildInventory := r.buildNodeInventoryFn // test seam (nil in production)
+	var proxySkips map[string]string
 	if buildInventory == nil {
 		col := inventory.NewCollector(r.getClient())
+		proxySkips, err = r.proxyPlacementSkips(ctx)
+		if err != nil {
+			return nil, err
+		}
+		col.ProxySkips = proxySkips
 		buildInventory = func(ctx context.Context) (map[string]string, []capacityplanner.NodeCapacity, map[string]bool, error) {
 			return col.NodeInventory(ctx, cluster, r.containers, cons)
 		}
@@ -120,8 +129,9 @@ func (r *wekaClusterReconcilerLoop) planClusterCapacity(ctx context.Context) (*c
 			r.emitPlannerEvent(reasonClusterCapacityDeferred, msg)
 			return nil, lifecycle.NewWaitErrorWithDuration(fmt.Errorf("%s", msg), 15*time.Second)
 		}
-		r.emitPlannerEvent(reasonClusterCapacityInfeasible, plan.Infeasible)
-		return nil, lifecycle.NewWaitErrorWithDuration(fmt.Errorf("clusterCapacity infeasible: %s", plan.Infeasible), time.Minute)
+		msg := plan.Infeasible + v1ProxySkipSummary(proxySkips)
+		r.emitPlannerEvent(reasonClusterCapacityInfeasible, msg)
+		return nil, lifecycle.NewWaitErrorWithDuration(fmt.Errorf("clusterCapacity infeasible: %s", msg), time.Minute)
 	}
 	for _, msg := range plan.ShrinkEvents {
 		r.emitPlannerEvent(reasonClusterCapacityShrink, msg)
@@ -461,4 +471,48 @@ func (r *wekaClusterReconcilerLoop) steadyStatePlan(ctx context.Context, desired
 		"desiredTlcGiB", desired.TlcRawGiB, "desiredQlcGiB", desired.QlcRawGiB,
 		"computeContainers", cmp.count, "computeCores", cmp.minCores, "totalTlcDriveCores", drv.totalTlcDriveCores)
 	return plan, true
+}
+
+// v1ProxySkipSummary names the nodes kept out of an infeasible plan only because their ssdproxy is
+// still v1 under a v2 cluster image, which the infeasible reason alone does not show.
+func v1ProxySkipSummary(skips map[string]string) string {
+	v1 := inventory.ProxyVersionMismatch(false, true)
+	var nodes []string
+	for node, reason := range skips {
+		if reason == v1 {
+			nodes = append(nodes, node)
+		}
+	}
+	if len(nodes) == 0 {
+		return ""
+	}
+	slices.Sort(nodes)
+	const maxNamed = 5
+	named := strings.Join(nodes[:min(maxNamed, len(nodes))], ", ")
+	if len(nodes) > maxNamed {
+		named += ", ..."
+	}
+	return fmt.Sprintf("; %d nodes skipped: ssdproxy v1, run migrate-to-ssdproxy-v2 first (%s)", len(nodes), named)
+}
+
+// proxyPlacementSkips resolves which nodes' ssdproxy runs a different version than this cluster's
+// image needs; see inventory.ProxyPlacementSkips.
+func (r *wekaClusterReconcilerLoop) proxyPlacementSkips(ctx context.Context) (map[string]string, error) {
+	flags, err := r.GetFeatureFlags(ctx)
+	if err != nil {
+		return nil, err
+	}
+	namespace, err := util.GetPodNamespace()
+	if err != nil {
+		return nil, err
+	}
+	proxies, err := kubernetes.NewKubeService(r.getClient()).GetWekaContainersSimple(ctx, namespace, "", map[string]string{
+		domain.WekaLabelMode: weka.WekaContainerModeSSDProxy,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return inventory.ProxyPlacementSkips(proxies, flags.SsdProxyVidLabelAdd, func(proxy *weka.WekaContainer) (bool, error) {
+		return operations.ProxyRunsSsdProxyV2(ctx, r.Manager, proxy)
+	})
 }

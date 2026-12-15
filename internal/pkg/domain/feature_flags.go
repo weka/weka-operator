@@ -83,3 +83,19 @@ func parseFeatureBitmap(b64 string) (*FeatureFlags, error) {
 		CatalogWithoutFe:                  bit(20),
 	}, nil
 }
+
+// SsdProxyVersion names the ssdproxy version an image's SsdProxyVidLabelAdd flag stands for.
+func SsdProxyVersion(v2 bool) string {
+	if v2 {
+		return "ssdproxy v2"
+	}
+	return "ssdproxy v1"
+}
+
+// SsdProxyVersionLabelValue is the WekaLabelSsdProxyVersion value for an ssdproxy version.
+func SsdProxyVersionLabelValue(v2 bool) string {
+	if v2 {
+		return "v2"
+	}
+	return "v1"
+}

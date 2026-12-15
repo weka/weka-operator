@@ -6,9 +6,11 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 
+	"github.com/weka/go-steps-engine/lifecycle"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -29,6 +31,9 @@ import (
 // objects they are handed, and must not retain one.
 type Collector struct {
 	Client client.Client
+	// ProxySkips maps a node to why no new drive capacity may be placed on it (ProxyPlacementSkips);
+	// nil places on every node.
+	ProxySkips map[string]string
 }
 
 // NewCollector returns a Collector backed by the given client.
@@ -240,6 +245,11 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 		// still sees their CPU/hugepage headroom.
 		tlcGiB := max(0, physTLC-consumed.tlc[node.Name])
 		qlcGiB := max(0, physQLC-consumed.qlc[node.Name])
+		// Zeroed rather than dropped: the node keeps its FD and its existing containers stay accounted for.
+		if reason := c.ProxySkips[node.Name]; reason != "" {
+			log.FromContext(ctx).V(1).Info("no new drive capacity on node", "node", node.Name, "reason", reason)
+			tlcGiB, qlcGiB = 0, 0
+		}
 		cpu, hugepagesMiB, memoryMiB := nodeHeadroom(node, consumed)
 		freedCPU, freedHugepagesMiB, freedMemoryMiB := nodeHeadroomWithout(node, consumed, ownDeletingPods[node.Name])
 		topo := topos[node.Name]
@@ -383,6 +393,46 @@ func (c Collector) ExploreNodes(ctx context.Context, selector map[string]string,
 		})
 	}
 	return out, nil
+}
+
+// ProxyPlacementSkips maps each node with an ssdproxy that a new drive container of a cluster
+// needing ssdproxy v2 (wantV2) or v1 must not land on to why: v1 and v2 do not mix on one node.
+// Nodes without a proxy are absent, and eligible. proxyV2 reads a proxy's running version; a
+// WaitError from it defers the whole plan, any other error keeps only that proxy's node out.
+func ProxyPlacementSkips(proxies []weka.WekaContainer, wantV2 bool, proxyV2 func(*weka.WekaContainer) (bool, error)) (map[string]string, error) {
+	out := map[string]string{}
+	for i := range proxies {
+		p := &proxies[i]
+		node := string(p.GetNodeAffinity())
+		if node == "" {
+			continue
+		}
+		if p.IsMarkedForDeletion() {
+			out[node] = "ssdproxy is being deleted"
+			continue
+		}
+		if p.Status.LastAppliedImage == "" {
+			out[node] = "ssdproxy has not applied an image yet"
+			continue
+		}
+		v2, err := proxyV2(p)
+		var wait *lifecycle.WaitError
+		if errors.As(err, &wait) {
+			return nil, err
+		}
+		if err != nil {
+			out[node] = fmt.Sprintf("cannot read ssdproxy version: %v", err)
+		} else if v2 != wantV2 {
+			out[node] = ProxyVersionMismatch(v2, wantV2)
+		}
+	}
+	return out, nil
+}
+
+// ProxyVersionMismatch is the ProxyPlacementSkips reason for a node whose ssdproxy runs v2 (or v1)
+// while the cluster image needs wantV2.
+func ProxyVersionMismatch(v2, wantV2 bool) string {
+	return fmt.Sprintf("ssdproxy runs %s but the cluster image needs %s", domain.SsdProxyVersion(v2), domain.SsdProxyVersion(wantV2))
 }
 
 // IsDeletingDriveContainer reports whether c is a drive container on its way out. Such a container still

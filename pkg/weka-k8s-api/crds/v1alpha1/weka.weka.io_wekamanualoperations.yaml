@@ -72,6 +72,7 @@ spec:
                 - clean-stale-virtual-drives
                 - rotate-ssdproxy
                 - migrate-to-drive-sharing
+                - migrate-to-ssdproxy-v2
                 type: string
               deletionDelay:
                 default: 5m
@@ -293,6 +294,38 @@ spec:
                         type: object
                     required:
                     - cluster
+                    type: object
+                  migrateToSsdProxyV2Payload:
+                    description: |-
+                      MigrateToSsdProxyV2Payload configures the migrate-to-ssdproxy-v2 operation, which moves the
+                      drive-sharing nodes whose ssdproxy runs v1 over to v2, one node at a time, as part of an upgrade
+                      to an image with ssdproxy v2. Each drive container is upgraded to its own WekaCluster's spec.image,
+                      which must already have ssdproxy v2.
+                    properties:
+                      nodeSelector:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          NodeSelector restricts the campaign to nodes matching these labels. Empty = all nodes that
+                          have an ssdproxy.
+                        type: object
+                      paused:
+                        description: Paused stops starting new nodes; an in-flight
+                          node finishes.
+                        type: boolean
+                      signOptions:
+                        description: SignOptions for the erasing re-sign; allowEraseWekaPartitions
+                          is always forced on.
+                        properties:
+                          allowEraseNonWekaPartitions:
+                            type: boolean
+                          allowEraseWekaPartitions:
+                            type: boolean
+                          allowNonEmptyDevice:
+                            type: boolean
+                          skipTrimFormat:
+                            type: boolean
+                        type: object
                     type: object
                   remoteTracesSessionPayload:
                     properties:

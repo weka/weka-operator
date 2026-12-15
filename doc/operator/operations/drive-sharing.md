@@ -837,6 +837,14 @@ there is no skip-ahead and no timeout.
 See [Rotate SSD Proxy](rotate-ssdproxy.md) for the full API, payload fields, the cross-cluster gate, the
 parking/warning model, events, and recommended usage on a live fleet.
 
+Moving a node from ssdproxy v1 to v2 is not a rotation: v1 and v2 do not mix, so the node's drives
+are re-signed and every tenant on it flips with the proxy. That happens during the upgrade to an
+image with ssdproxy v2, through [Migrate to SSD Proxy v2](migrate-to-ssdproxy-v2.md).
+
+### Placement by ssdproxy version
+
+See [Scheduling](migrate-to-ssdproxy-v2.md#placement-while-versions-are-mixed).
+
 ---
 
 ## Migrating an existing full-drives cluster
