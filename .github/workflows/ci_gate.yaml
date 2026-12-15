@@ -386,6 +386,7 @@ jobs:
       # Tags the execution's comment, so the stop step finds it when create's reply was lost.
       CI_RUN_TAG: upg-${{ github.run_id }}-${{ github.run_attempt }}
       TEST_NAME: upgrade-extended
+      UPGRADE_WAIT_MINUTES: 60
       OPERATOR_VERSION: ${{ needs.publish_operator.outputs.operator_version }}
       OPERATOR_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_image_repo }}
       OPERATOR_HELM_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_helm_image_repo }}
@@ -435,13 +436,23 @@ jobs:
             "num-drives": 5}' <<< "$BODY")
           VM_BODY=$(jq '.kubeContext = "vm" | .config += {"vm-count": 8, "num-drives": 2, "drive-cores": 1,
             "compute-cores": 1, "compute-hugepages": 10000, "weka-dir-on-root-disk": true}' <<< "$BODY")
-          if out=$(BODY=$LAB_BODY operator/.github/scripts/run_testing_flow.sh create 2>&1); then
-            echo "$out"; echo "where=operator-mq-ci" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
-          echo "operator-mq-ci is in use: running on backend VMs"
-          BODY=$VM_BODY operator/.github/scripts/run_testing_flow.sh create
-          echo "where=backend VMs" >> "$GITHUB_OUTPUT"
+          # When the lab is in use and another VM cluster is being requested (one at a time), both
+          # are tried again every 2 min, until UPGRADE_WAIT_MINUTES.
+          deadline=$((SECONDS + UPGRADE_WAIT_MINUTES * 60))
+          while true; do
+            if out=$(BODY=$LAB_BODY operator/.github/scripts/run_testing_flow.sh create 2>&1); then
+              echo "$out"; echo "where=operator-mq-ci" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
+            if out=$(BODY=$VM_BODY VM_WAIT_MINUTES=0 operator/.github/scripts/run_testing_flow.sh create 2>&1); then
+              echo "$out"; echo "operator-mq-ci is in use: running on backend VMs"
+              echo "where=backend VMs" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            grep -q VM_REQUEST_PENDING <<< "$out" || { echo "$out"; exit 1; }
+            (( SECONDS + 120 <= deadline )) || { echo "::error::lab and VMs busy for ${UPGRADE_WAIT_MINUTES}m: $out"; exit 1; }
+            echo "[$(date -u '+%H:%M:%S')] operator-mq-ci in use and a VM cluster is being requested, trying again in 2 min"
+            sleep 120
+          done
 
       - name: Notify upgrade-extended started
         uses: ./operator/.github/actions/slack-ci-thread
