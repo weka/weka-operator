@@ -227,8 +227,9 @@ func (r *containerReconcilerLoop) NeedsDrivesToAllocate() bool {
 		return false
 	}
 
-	// Skip dynamic drive scaling for shared drives if disabled
-	if r.container.UsesDriveSharing() && !config.Config.DriveSharing.EnableDynamicDriveScaling {
+	// The flag only gates growing a container that already has virtual drives; one whose virtual
+	// drives were cleared (e.g. by migrate-to-ssdproxy-v2) must allocate its full amount again.
+	if r.container.UsesDriveSharing() && len(r.container.Status.Allocations.VirtualDrives) > 0 && !config.Config.DriveSharing.EnableDynamicDriveScaling {
 		return false
 	}
 

@@ -820,7 +820,8 @@ func (r *containerReconcilerLoop) RemoveDrivesByVirtualUuids(ctx context.Context
 		}
 	}
 
-	if len(removedVids) > 0 && !config.Config.DriveSharing.EnableDynamicDriveScaling {
+	// With no virtual drives left the container re-allocates in full regardless of the flag (NeedsDrivesToAllocate).
+	if len(removedVids) > 0 && !config.Config.DriveSharing.EnableDynamicDriveScaling && len(r.container.Status.Allocations.VirtualDrives) > 0 {
 		_ = r.RecordEventThrottled(v1.EventTypeWarning, "VirtualDriveReplacementDisabled", consts.ActionManageDrives, //nolint:errcheck // error return value intentionally not checked
 			fmt.Sprintf("Removed virtual drives %v; no replacement will be created because dynamic drive "+
 				"scaling is disabled (ENABLE_DYNAMIC_DRIVE_SCALING_FOR_SHARED_DRIVES). The container stays "+

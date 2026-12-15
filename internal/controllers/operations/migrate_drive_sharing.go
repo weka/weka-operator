@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -36,10 +35,6 @@ import (
 )
 
 const (
-	migrateDriveSharingWaitDuration = 15 * time.Second
-	// Window in which a failed child sign operation stays inspectable before it is deleted and retried.
-	migrateDriveSharingSignRetryBackoff = time.Minute
-
 	migrateDriveSharingEventReasonStarted              = "DriveSharingMigrationStarted"
 	migrateDriveSharingEventReasonBlocked              = "DriveSharingMigrationBlocked"
 	migrateDriveSharingEventReasonStalled              = "DriveSharingMigrationStalled"
@@ -49,31 +44,29 @@ const (
 	migrateDriveSharingEventReasonCapacityShrinks      = "DriveSharingMigrationCapacityShrinks"
 
 	gibBytes = int64(1) << 30
-	// Kubernetes object names are capped at 63 characters; a hash replaces the tail of a longer one.
-	maxChildOpNameLength = 63
 )
 
-// Parked-node warning signals, reusing rotate-ssdproxy's thresholds and throttling: "blocked"
+// Parked-node warning signals, sharing the campaign thresholds and throttling: "blocked"
 // (Pending, nothing disrupted yet) warns later and repeats less often than "stalled" (InFlight,
 // a drive container is already out of the cluster).
 var (
 	migrateBlockedWarnSignal = parkedWarnSignal{
 		eventReason: migrateDriveSharingEventReasonBlocked,
 		description: "blocked at the pre-drain gate",
-		threshold:   rotateSsdProxyBlockedWarnThreshold,
-		repeat:      rotateSsdProxyBlockedWarnRepeat,
+		threshold:   campaignBlockedWarnThreshold,
+		repeat:      campaignBlockedWarnRepeat,
 	}
 	migrateStalledWarnSignal = parkedWarnSignal{
 		eventReason: migrateDriveSharingEventReasonStalled,
 		description: "stalled in-flight",
-		threshold:   rotateSsdProxyStuckWarnThreshold,
-		repeat:      rotateSsdProxyStuckWarnRepeat,
+		threshold:   campaignStuckWarnThreshold,
+		repeat:      campaignStuckWarnRepeat,
 	}
 	migrateCampaignParkedWarnSignal = parkedWarnSignal{
 		eventReason: migrateDriveSharingEventReasonBlocked,
 		description: "blocked before any drive container could be targeted",
-		threshold:   rotateSsdProxyBlockedWarnThreshold,
-		repeat:      rotateSsdProxyBlockedWarnRepeat,
+		threshold:   campaignBlockedWarnThreshold,
+		repeat:      campaignBlockedWarnRepeat,
 	}
 )
 
@@ -83,13 +76,11 @@ var (
 // rotate-ssdproxy it parks rather than failing, and its whole state lives in status.result so a
 // restarted operator resumes mid-campaign. See doc/operator/operations/migrate-to-drive-sharing.md.
 type MigrateToDriveSharingOperation struct {
-	mgr         ctrl.Manager
+	Campaign
 	client      client.Client
 	kubeService kubernetes.KubeService
 	execSvc     exec.ExecService
 	payload     *weka.MigrateToDriveSharingPayload
-	ownerRef    client.Object
-	recorder    events.EventRecorder
 
 	// cluster is resolved by Plan and consumed by AdvanceOne/finalize.
 	cluster *weka.WekaCluster
@@ -108,12 +99,6 @@ type MigrateToDriveSharingOperation struct {
 	proxyDrives     func(ctx context.Context, node weka.NodeName, proxy *weka.WekaContainer) ([]ssdproxy.PhysicalDrive, error)
 
 	results MigrateToDriveSharingResult
-
-	// progressCallback persists the current result without completing; required since this
-	// operation parks rather than finishing on every non-terminal step.
-	progressCallback lifecycle.StepFunc
-	successCallback  lifecycle.StepFunc
-	failureCallback  lifecycle.StepFunc
 }
 
 // NewMigrateToDriveSharingOperation builds the migrate-to-drive-sharing operation. execSvc is
@@ -133,18 +118,20 @@ func NewMigrateToDriveSharingOperation(
 		payload = &weka.MigrateToDriveSharingPayload{}
 	}
 	o := &MigrateToDriveSharingOperation{
-		mgr:              mgr,
-		client:           kclient,
-		kubeService:      kubernetes.NewKubeService(kclient),
-		execSvc:          execSvc,
-		payload:          payload,
-		ownerRef:         ownerRef,
-		recorder:         recorder,
-		proxyGate:        EvaluateNodeDisruption,
-		proxyRecovered:   VerifyNodeRecovered,
-		progressCallback: progressCallback,
-		successCallback:  successCallback,
-		failureCallback:  failureCallback,
+		Campaign: Campaign{
+			mgr:              mgr,
+			ownerRef:         ownerRef,
+			recorder:         recorder,
+			progressCallback: progressCallback,
+			successCallback:  successCallback,
+			failureCallback:  failureCallback,
+		},
+		client:         kclient,
+		kubeService:    kubernetes.NewKubeService(kclient),
+		execSvc:        execSvc,
+		payload:        payload,
+		proxyGate:      EvaluateNodeDisruption,
+		proxyRecovered: VerifyNodeRecovered,
 	}
 	o.gate = o.defaultGate
 	o.wekaStatus = o.defaultWekaStatus
@@ -161,23 +148,7 @@ func (o *MigrateToDriveSharingOperation) AsStep() lifecycle.Step {
 }
 
 func (o *MigrateToDriveSharingOperation) GetSteps() []lifecycle.Step {
-	return []lifecycle.Step{
-		// Skip re-entering the state machine once the owner is terminal, so a failed campaign does
-		// not re-run Plan -> failTerminally every reconcile forever.
-		&lifecycle.SimpleStep{
-			Name:            "SkipIfTerminal",
-			Run:             func(context.Context) error { return nil },
-			Predicates:      lifecycle.Predicates{func() bool { return ownerDone(o.ownerRef) || ownerFailed(o.ownerRef) }},
-			FinishOnSuccess: true,
-		},
-		&lifecycle.SimpleStep{Name: "Plan", Run: o.Plan},
-		&lifecycle.SimpleStep{Name: "AdvanceOne", Run: o.AdvanceOne},
-		&lifecycle.SimpleStep{
-			Name:       "Finalize",
-			Run:        o.finalize,
-			Predicates: lifecycle.Predicates{func() bool { return o.successCallback != nil }},
-		},
-	}
+	return o.Steps(o.Plan, o.AdvanceOne, o.finalize)
 }
 
 func (o *MigrateToDriveSharingOperation) GetJsonResult() string {
@@ -300,8 +271,10 @@ func (o *MigrateToDriveSharingOperation) Plan(ctx context.Context) error {
 	}
 	o.cluster = cluster
 
-	if err := o.refuseIfAnotherCampaignRunning(ctx); err != nil {
-		return o.waitWithPersistedErr(ctx, err)
+	if indexOfPhase(o.results.Containers, CampaignPhaseInFlight) < 0 {
+		if err := refuseIfCampaignRunning(ctx, o.mgr, o.ownerRef); err != nil {
+			return o.waitWithPersistedErr(ctx, err)
+		}
 	}
 	if err := o.requireMigrationSpec(cluster); err != nil {
 		return o.waitWithPersistedErr(ctx, err)
@@ -318,19 +291,19 @@ func (o *MigrateToDriveSharingOperation) Plan(ctx context.Context) error {
 			"no drive containers of %s match the payload nodeSelector; fix the selector or delete this operation",
 			o.results.Cluster))
 	}
-	o.results.Done = countMigrationDoneOrSkipped(o.results.Containers)
+	o.results.Done = countDoneOrSkipped(o.results.Containers)
 
 	pending := pendingNodes(o.results.Containers)
 	for i := range o.results.Containers {
 		state := &o.results.Containers[i]
-		if state.Phase == MigrateDriveSharingPhasePending && state.Node == "" {
+		if state.Phase == CampaignPhasePending && state.Node == "" {
 			return o.waitWithPersistedErr(ctx, fmt.Errorf(
 				"drive container %s has no resolvable node; it is probably unscheduled — wait for it to "+
 					"be placed, or exclude its node with the payload's nodeSelector", state.Container))
 		}
 	}
 
-	if err := o.refuseIfSignPolicyMatches(ctx, pending); err != nil {
+	if err := refuseIfSignPolicyMatches(ctx, o.client, pending, false); err != nil {
 		return o.waitWithPersistedErr(ctx, err)
 	}
 	if err := o.checkCapacity(ctx, cluster); err != nil {
@@ -364,7 +337,7 @@ func (o *MigrateToDriveSharingOperation) previousResult() *MigrateToDriveSharing
 // migration annotation. Both are the user's own edit, so the message says exactly what to apply.
 func (o *MigrateToDriveSharingOperation) requireMigrationSpec(cluster *weka.WekaCluster) error {
 	// A completed campaign has already dropped the annotation; re-planning it must not park.
-	if len(o.results.Containers) > 0 && countMigrationDoneOrSkipped(o.results.Containers) == len(o.results.Containers) {
+	if len(o.results.Containers) > 0 && countDoneOrSkipped(o.results.Containers) == len(o.results.Containers) {
 		return nil
 	}
 	if !cluster.IsDriveSharing() || cluster.Spec.Dynamic.UsesClusterCapacity() {
@@ -381,6 +354,17 @@ func (o *MigrateToDriveSharingOperation) requireMigrationSpec(cluster *weka.Weka
 			o.results.Cluster, consts.AnnotationSizingModeMigration, consts.SizingModeMigrationDriveSharing)
 	}
 	return nil
+}
+
+func (o *MigrateToDriveSharingOperation) listDriveContainers(ctx context.Context, cluster *weka.WekaCluster) ([]weka.WekaContainer, error) {
+	containers, err := o.kubeService.GetWekaContainersSimple(ctx, cluster.Namespace, "", map[string]string{
+		domain.WekaLabelClusterId: string(cluster.UID),
+		domain.WekaLabelMode:      weka.WekaContainerModeDrive,
+	})
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to list drive containers of cluster %s", cluster.Name)
+	}
+	return containers, nil
 }
 
 // migrationTarget is one of the cluster's drive containers with its resolved node.
@@ -426,17 +410,6 @@ func (o *MigrateToDriveSharingOperation) discoverTargets(ctx context.Context, cl
 	return exclusive, sharing, nil
 }
 
-func (o *MigrateToDriveSharingOperation) listDriveContainers(ctx context.Context, cluster *weka.WekaCluster) ([]weka.WekaContainer, error) {
-	containers, err := o.kubeService.GetWekaContainersSimple(ctx, cluster.Namespace, "", map[string]string{
-		domain.WekaLabelClusterId: string(cluster.UID),
-		domain.WekaLabelMode:      weka.WekaContainerModeDrive,
-	})
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to list drive containers of cluster %s", cluster.Name)
-	}
-	return containers, nil
-}
-
 // planMigrationContainers builds the campaign set on the first cycle and only refreshes it
 // afterwards. The set is frozen because a sharing drive container observed later is this
 // campaign's own replacement, not a new target — nothing can legitimately join the campaign once
@@ -446,12 +419,12 @@ func planMigrationContainers(previous []MigrateToDriveSharingContainerState, exc
 		states := make([]MigrateToDriveSharingContainerState, 0, len(exclusive)+len(sharing))
 		for _, t := range exclusive {
 			states = append(states, MigrateToDriveSharingContainerState{
-				Node: t.node, Container: t.name, Phase: MigrateDriveSharingPhasePending,
+				Node: t.node, Container: t.name, Phase: CampaignPhasePending,
 			})
 		}
 		for _, t := range sharing {
 			states = append(states, MigrateToDriveSharingContainerState{
-				Node: t.node, Container: t.name, Phase: MigrateDriveSharingPhaseSkipped,
+				Node: t.node, Container: t.name, Phase: CampaignPhaseSkipped,
 				Reason: "already uses drive sharing",
 			})
 		}
@@ -466,11 +439,11 @@ func planMigrationContainers(previous []MigrateToDriveSharingContainerState, exc
 	out := make([]MigrateToDriveSharingContainerState, 0, len(previous))
 	for i := range previous {
 		state := previous[i]
-		if state.Phase == MigrateDriveSharingPhasePending {
+		if state.Phase == CampaignPhasePending {
 			target, stillTargeted := live[state.Container]
 			if !stillTargeted {
 				// Deleted by hand, or converted by hand: either way there is nothing left to drain.
-				state.Phase = MigrateDriveSharingPhaseSkipped
+				state.Phase = CampaignPhaseSkipped
 				state.Reason = "drive container is gone or no longer exclusive; nothing to migrate"
 			} else {
 				state.Node = target.node
@@ -493,20 +466,6 @@ func sortMigrationStates(states []MigrateToDriveSharingContainerState) {
 	})
 }
 
-func countMigrationDoneOrSkipped(states []MigrateToDriveSharingContainerState) int {
-	n := 0
-	for i := range states {
-		if states[i].Phase == MigrateDriveSharingPhaseDone || states[i].Phase == MigrateDriveSharingPhaseSkipped {
-			n++
-		}
-	}
-	return n
-}
-
-func indexOfMigrationPhase(states []MigrateToDriveSharingContainerState, phase string) int {
-	return slices.IndexFunc(states, func(s MigrateToDriveSharingContainerState) bool { return s.Phase == phase })
-}
-
 // pendingNodes returns the distinct nodes of containers not yet migrated — the ones a sign-drives
 // policy could still spoil.
 func pendingNodes(states []MigrateToDriveSharingContainerState) []weka.NodeName {
@@ -514,7 +473,7 @@ func pendingNodes(states []MigrateToDriveSharingContainerState) []weka.NodeName 
 	var nodes []weka.NodeName
 	for i := range states {
 		s := &states[i]
-		if s.Phase != MigrateDriveSharingPhasePending && s.Phase != MigrateDriveSharingPhaseInFlight {
+		if s.Phase != CampaignPhasePending && s.Phase != CampaignPhaseInFlight {
 			continue
 		}
 		if s.Node == "" || seen[s.Node] {
@@ -526,51 +485,23 @@ func pendingNodes(states []MigrateToDriveSharingContainerState) []weka.NodeName 
 	return nodes
 }
 
-// refuseIfAnotherCampaignRunning enforces cross-campaign exclusion: at most one non-terminal
-// migrate-to-drive-sharing operation may exist. Nodes and proxies are shared between clusters, so
-// two campaigns could drain the same node's drives at once; both are refused rather than one
-// arbitrarily winning.
-func (o *MigrateToDriveSharingOperation) refuseIfAnotherCampaignRunning(ctx context.Context) error {
-	// Uncached read: a second campaign created moments ago must never be missed due to cache lag.
-	var list weka.WekaManualOperationList
-	if err := o.mgr.GetAPIReader().List(ctx, &list); err != nil {
-		return errors.Wrap(err, "failed to list WekaManualOperations for cross-campaign exclusion")
-	}
-	for i := range list.Items {
-		other := &list.Items[i]
-		if other.UID == o.ownerRef.GetUID() {
-			continue
-		}
-		if other.Spec.Action != weka.WekaManualOperationActionMigrateToDriveSharing {
-			continue
-		}
-		if ownerDone(other) || ownerFailed(other) || other.DeletionTimestamp != nil {
-			continue
-		}
-		return fmt.Errorf(
-			"another migrate-to-drive-sharing operation (%s/%s) exists and has not finished; only one "+
-				"may run at a time — delete one of them to continue", other.Namespace, other.Name)
-	}
-	return nil
-}
-
-// refuseIfSignPolicyMatches parks the campaign while any exclusive sign-drives WekaPolicy still
-// selects a node we are about to migrate: between dropping the serials from weka-full-drives and the
-// shared re-sign, such a policy would claim them back as exclusive. Shared policies are harmless
-// here and are the documented follow-up between tenants.
-func (o *MigrateToDriveSharingOperation) refuseIfSignPolicyMatches(ctx context.Context, nodes []weka.NodeName) error {
+// refuseIfSignPolicyMatches parks a campaign while a sign-drives WekaPolicy still selects a node it
+// is about to re-sign. An exclusive policy would claim the freed serials back as exclusive before the
+// shared re-sign; a shared one (counted only with includeShared) would re-sign them while the node is
+// mid-migration.
+func refuseIfSignPolicyMatches(ctx context.Context, c client.Client, nodes []weka.NodeName, includeShared bool) error {
 	if len(nodes) == 0 {
 		return nil
 	}
 	var policies weka.WekaPolicyList
-	if err := o.client.List(ctx, &policies); err != nil {
+	if err := c.List(ctx, &policies); err != nil {
 		return errors.Wrap(err, "failed to list WekaPolicies for the sign-drives guard")
 	}
 
 	nodeLabels := make(map[weka.NodeName]labels.Set, len(nodes))
 	for _, name := range nodes {
 		node := &corev1.Node{}
-		if err := o.client.Get(ctx, client.ObjectKey{Name: string(name)}, node); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: string(name)}, node); err != nil {
 			return errors.Wrapf(err, "failed to get node %s for the sign-drives guard", name)
 		}
 		nodeLabels[name] = labels.Set(node.Labels)
@@ -579,7 +510,7 @@ func (o *MigrateToDriveSharingOperation) refuseIfSignPolicyMatches(ctx context.C
 	for i := range policies.Items {
 		policy := &policies.Items[i]
 		if policy.Spec.Type != weka.WekaPolicyTypeSignDrives || policy.Spec.Payload.SignDrives == nil ||
-			policy.Spec.Payload.SignDrives.Shared {
+			(policy.Spec.Payload.SignDrives.Shared && !includeShared) {
 			continue
 		}
 		selector := labels.SelectorFromSet(labels.Set(policy.Spec.Payload.SignDrives.NodeSelector))
@@ -587,7 +518,7 @@ func (o *MigrateToDriveSharingOperation) refuseIfSignPolicyMatches(ctx context.C
 			if selector.Matches(nodeLabels[name]) {
 				return fmt.Errorf(
 					"sign-drives WekaPolicy %s/%s selects node %s, which is still to be migrated; delete or "+
-						"narrow it before migrating, otherwise it re-signs the freed drives as exclusive",
+						"narrow its nodeSelector until the migration is done, otherwise it re-signs the node's drives mid-migration",
 					policy.Namespace, policy.Name, name)
 			}
 		}
@@ -672,7 +603,7 @@ func (o *MigrateToDriveSharingOperation) AdvanceOne(ctx context.Context) error {
 	ctx, logger := instrumentation.CreateLogSpan(ctx, "AdvanceOne")
 	defer logger.End()
 
-	if idx := indexOfMigrationPhase(o.results.Containers, MigrateDriveSharingPhaseInFlight); idx >= 0 {
+	if idx := indexOfPhase(o.results.Containers, CampaignPhaseInFlight); idx >= 0 {
 		return o.advanceInFlight(ctx, idx)
 	}
 
@@ -681,10 +612,10 @@ func (o *MigrateToDriveSharingOperation) AdvanceOne(ctx context.Context) error {
 		if err := o.persist(ctx); err != nil {
 			return err
 		}
-		return lifecycle.NewWaitErrorWithDuration(errors.New("migration paused"), migrateDriveSharingWaitDuration)
+		return lifecycle.NewWaitErrorWithDuration(errors.New("migration paused"), campaignWaitDuration)
 	}
 
-	idx := indexOfMigrationPhase(o.results.Containers, MigrateDriveSharingPhasePending)
+	idx := indexOfPhase(o.results.Containers, CampaignPhasePending)
 	if idx < 0 {
 		o.results.Current = ""
 		logger.Info("Drive-sharing migration complete", "cluster", o.results.Cluster, "total", o.results.Total)
@@ -737,7 +668,7 @@ func (o *MigrateToDriveSharingOperation) startPending(ctx context.Context, idx i
 	state.StartedAt = &now
 	// Cleared here, not left alone: the stalled timer must measure from StartedAt with no block residue.
 	state.BlockedSince = nil
-	state.Phase = MigrateDriveSharingPhaseInFlight
+	state.Phase = CampaignPhaseInFlight
 	state.SubPhase = MigrateDriveSharingSubPhaseDraining
 	state.Reason = ""
 
@@ -755,7 +686,7 @@ func (o *MigrateToDriveSharingOperation) startPending(ctx context.Context, idx i
 		"container", state.Container, "node", state.Node, "serials", len(state.Serials))
 
 	return lifecycle.NewWaitErrorWithDuration(
-		errors.New("migration started, draining the drive container"), migrateDriveSharingWaitDuration)
+		errors.New("migration started, draining the drive container"), campaignWaitDuration)
 }
 
 // recordDriveInventory stamps the container's drive serials, weka drive UUIDs and total capacity
@@ -900,67 +831,24 @@ func (o *MigrateToDriveSharingOperation) advanceSigning(ctx context.Context, sta
 		return o.parkOnErr(ctx, state, "remove the migrated serials from the node's full-drives inventory", err)
 	}
 
-	// The node annotation, not the child operation, decides whether the re-sign already happened: a
-	// completed child self-deletes after its deletionDelay, and reading its absence as "never
-	// signed" would run another erasing sign over drives the replacement is already carving.
-	missing, err := o.serialsMissingFromSharedDrives(ctx, state)
-	if err != nil {
-		return o.parkOnErr(ctx, state, "verify the shared-drives annotation", err)
-	}
-	if len(missing) == 0 {
+	res := advanceChildSignOp(ctx, &childSignRequest{
+		Client:             o.client,
+		Owner:              o.ownerRef,
+		Key:                state.Container,
+		Node:               state.Node,
+		Serials:            state.Serials,
+		SignOptions:        o.payload.SignOptions,
+		DriveTypeOverrides: o.payload.DriveTypeOverrides,
+	}, &state.ChildSignState)
+	switch {
+	case res.Err != nil:
+		return o.parkOnErr(ctx, state, res.FailedAction, res.Err)
+	case res.Done:
 		return o.enterSubPhase(ctx, state, MigrateDriveSharingSubPhaseProxy, "drives re-signed for the proxy, checking the ssdproxy")
-	}
-
-	namespace, err := util.GetPodNamespace()
-	if err != nil {
-		return o.parkOnErr(ctx, state, "get operator namespace", err)
-	}
-	name := childSignOpName(o.ownerRef.GetName(), state.Container)
-
-	// Latched: a child that reported Done while these serials were still missing must never be
-	// recreated, since the self-delete that follows Done would otherwise let the next cycle read its
-	// absence as "never signed" and run another erasing sign over drives a later sign may already
-	// have handed to somebody.
-	if state.SignDone {
-		state.Reason = signDoneWithSerialsMissingReason(namespace, name, missing, state.Node)
-		return o.parkNode(ctx, state)
-	}
-	state.SignOp = name
-
-	child := &weka.WekaManualOperation{}
-	err = o.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, child)
-	if apierrors.IsNotFound(err) {
-		if createErr := o.client.Create(ctx, o.buildChildSignOp(namespace, name, state)); createErr != nil {
-			return o.parkOnErr(ctx, state, "create the shared sign-drives operation", createErr)
-		}
-		state.SignAttempts++
-		state.SignFailedAt = nil
-		state.Reason = fmt.Sprintf("created sign-drives operation %s/%s (attempt %d)", namespace, name, state.SignAttempts)
-		return o.parkNode(ctx, state)
-	}
-	if err != nil {
-		return o.parkOnErr(ctx, state, "get the shared sign-drives operation", err)
-	}
-
-	switch child.Status.Status {
-	case "Done":
-		state.SignDone = true
-		state.Reason = signDoneWithSerialsMissingReason(namespace, name, missing, state.Node)
-		return o.parkNode(ctx, state)
-	case "Failed":
-		return o.retryFailedSignOp(ctx, state, child)
 	default:
-		state.Reason = fmt.Sprintf("waiting for sign-drives operation %s/%s (status %q)", namespace, name, child.Status.Status)
+		state.Reason = res.Reason
 		return o.parkNode(ctx, state)
 	}
-}
-
-// signDoneWithSerialsMissingReason is the park reason when a child sign-drives operation reported
-// Done but some of its serials never showed up as shared.
-func signDoneWithSerialsMissingReason(namespace, name string, missing []string, node weka.NodeName) string {
-	return fmt.Sprintf(
-		"sign-drives %s/%s reported Done but serials %s are still absent from %s on node %s",
-		namespace, name, strings.Join(missing, ", "), consts.AnnotationSharedDrives, node)
 }
 
 // enterSubPhase transitions state into subPhase, clears its Reason, persists, and parks with why as
@@ -971,106 +859,7 @@ func (o *MigrateToDriveSharingOperation) enterSubPhase(ctx context.Context, stat
 	if err := o.persist(ctx); err != nil {
 		return err
 	}
-	return lifecycle.NewWaitErrorWithDuration(errors.New(why), migrateDriveSharingWaitDuration)
-}
-
-// retryFailedSignOp parks on the failure first, leaving the child inspectable, and only deletes it
-// once the backoff has elapsed so the next cycle recreates it.
-func (o *MigrateToDriveSharingOperation) retryFailedSignOp(ctx context.Context, state *MigrateToDriveSharingContainerState, child *weka.WekaManualOperation) error {
-	state.Reason = fmt.Sprintf("sign-drives operation %s/%s failed: %s", child.Namespace, child.Name, child.Status.Result)
-	if state.SignFailedAt == nil {
-		now := metav1.Now()
-		state.SignFailedAt = &now
-		return o.parkNode(ctx, state)
-	}
-	if time.Since(state.SignFailedAt.Time) < migrateDriveSharingSignRetryBackoff {
-		return o.parkNode(ctx, state)
-	}
-	if err := o.client.Delete(ctx, child); err != nil && !apierrors.IsNotFound(err) {
-		return o.parkOnErr(ctx, state, "delete the failed sign-drives operation", err)
-	}
-	state.SignFailedAt = nil
-	return o.parkNode(ctx, state)
-}
-
-// buildChildSignOp targets exactly the serials this container freed, on exactly its node.
-// allowEraseWekaPartitions is forced on: the drives still carry the cluster's exclusive weka
-// signature, which the proxy sign must overwrite.
-func (o *MigrateToDriveSharingOperation) buildChildSignOp(namespace, name string, state *MigrateToDriveSharingContainerState) *weka.WekaManualOperation {
-	options := weka.SignOptions{}
-	if o.payload.SignOptions != nil {
-		options = *o.payload.SignOptions
-	}
-	options.AllowEraseWekaPartitions = true
-
-	child := &weka.WekaManualOperation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: weka.WekaManualOperationSpec{
-			Action: weka.WekaManualOperationActionSignDrives,
-			Payload: weka.ManualOperatorPayload{
-				SignDrives: &weka.SignDrivesPayload{
-					Type:               weka.SignDrivesTypeDeviceSerials,
-					DeviceSerials:      append([]string(nil), state.Serials...),
-					Shared:             true,
-					NodeSelector:       map[string]string{corev1.LabelHostname: string(state.Node)},
-					SignOptions:        &options,
-					DriveTypeOverrides: o.payload.DriveTypeOverrides,
-				},
-			},
-		},
-	}
-	// An owner reference is only valid within one namespace; when the campaign lives elsewhere the
-	// child is tracked through state.SignOp instead.
-	if o.ownerRef.GetNamespace() == namespace {
-		child.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(o.ownerRef, weka.GroupVersion.WithKind("WekaManualOperation"))}
-	}
-	return child
-}
-
-// childSignOpName is deterministic so a restarted operator finds the child it already created,
-// hashing the tail when the composed name would exceed the object-name limit. Keyed by container,
-// not node, so two drive containers on one node never share a child.
-func childSignOpName(opName, container string) string {
-	name := fmt.Sprintf("%s-sign-%s", opName, container)
-	if len(name) <= maxChildOpNameLength {
-		return name
-	}
-	suffix := "-" + util.GetHash(name, 8)
-	return name[:maxChildOpNameLength-len(suffix)] + suffix
-}
-
-// serialsMissingFromSharedDrives reports which of the container's serials the node's shared-drives
-// annotation does not yet list with a physical UUID.
-func (o *MigrateToDriveSharingOperation) serialsMissingFromSharedDrives(ctx context.Context, state *MigrateToDriveSharingContainerState) ([]string, error) {
-	shared, err := o.nodeSharedDrives(ctx, state.Node)
-	if err != nil {
-		return nil, err
-	}
-	signed := make(map[string]bool, len(shared))
-	for _, d := range shared {
-		if d.PhysicalUUID != "" {
-			signed[d.Serial] = true
-		}
-	}
-	var missing []string
-	for _, serial := range state.Serials {
-		if !signed[serial] {
-			missing = append(missing, serial)
-		}
-	}
-	return missing, nil
-}
-
-func (o *MigrateToDriveSharingOperation) nodeSharedDrives(ctx context.Context, nodeName weka.NodeName) ([]domain.SharedDriveInfo, error) {
-	node := &corev1.Node{}
-	if err := o.client.Get(ctx, client.ObjectKey{Name: string(nodeName)}, node); err != nil {
-		return nil, errors.Wrapf(err, "failed to get node %s", nodeName)
-	}
-	drives, _, err := domain.ReadNodeSharedDrives(node)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to read %s on node %s", consts.AnnotationSharedDrives, nodeName)
-	}
-	return drives, nil
+	return lifecycle.NewWaitErrorWithDuration(errors.New(why), campaignWaitDuration)
 }
 
 // advanceProxy restarts the node's existing ssdproxy only when it must: it cannot see the newly
@@ -1142,7 +931,7 @@ func (o *MigrateToDriveSharingOperation) advanceProxy(ctx context.Context, state
 		return o.parkOnErr(ctx, state, "delete the ssdproxy pod", err)
 	}
 	return lifecycle.NewWaitErrorWithDuration(
-		errors.New("ssdproxy pod deleted, waiting for it to come back"), migrateDriveSharingWaitDuration)
+		errors.New("ssdproxy pod deleted, waiting for it to come back"), campaignWaitDuration)
 }
 
 // proxyPodRunning reports whether the restarted ssdproxy is back up. Checked before the recovery
@@ -1166,7 +955,7 @@ func (o *MigrateToDriveSharingOperation) proxyPodRunning(ctx context.Context, pr
 
 // proxyRestartReason returns why the proxy pod must be recreated, or "" when it must not.
 func (o *MigrateToDriveSharingOperation) proxyRestartReason(ctx context.Context, state *MigrateToDriveSharingContainerState, proxy *weka.WekaContainer) (string, error) {
-	shared, err := o.nodeSharedDrives(ctx, state.Node)
+	shared, err := nodeSharedDrives(ctx, o.client, state.Node)
 	if err != nil {
 		return "", err
 	}
@@ -1254,11 +1043,11 @@ func (o *MigrateToDriveSharingOperation) advanceRejoining(ctx context.Context, s
 	}
 	o.results.Blocked = nil
 
-	state.Phase = MigrateDriveSharingPhaseDone
+	state.Phase = CampaignPhaseDone
 	state.SubPhase = ""
 	state.Reason = ""
 	o.results.Current = ""
-	o.results.Done = countMigrationDoneOrSkipped(o.results.Containers)
+	o.results.Done = countDoneOrSkipped(o.results.Containers)
 
 	// Fires exactly once per container: this branch is only reached on the transition into Done.
 	o.recordOnOpAndCluster(corev1.EventTypeNormal, migrateDriveSharingEventReasonNodeComplete, fmt.Sprintf(
@@ -1274,7 +1063,7 @@ func (o *MigrateToDriveSharingOperation) advanceRejoining(ctx context.Context, s
 		return err
 	}
 	return lifecycle.NewWaitErrorWithDuration(
-		errors.New("drive container migrated, advancing to the next one"), migrateDriveSharingWaitDuration)
+		errors.New("drive container migrated, advancing to the next one"), campaignWaitDuration)
 }
 
 // findReplacement resolves the sharing drive container that took this one's place: a sharing
@@ -1329,117 +1118,59 @@ func (o *MigrateToDriveSharingOperation) recordOnOpAndCluster(eventType, reason,
 	}
 }
 
-// parkNode persists the current result and requeues via WaitErrorWithDuration, never marking
-// anything Failed. Stamps BlockedSince the first time a still-Pending container parks (never
-// refreshed, so elapsed keeps one stable origin) and emits a throttled Warning event.
+// parkNode parks the container's campaign item. Observability only: see Campaign.parkItem.
 func (o *MigrateToDriveSharingOperation) parkNode(ctx context.Context, state *MigrateToDriveSharingContainerState) error {
-	if state.Phase == MigrateDriveSharingPhasePending {
-		if state.BlockedSince == nil {
-			now := metav1.Now()
-			state.BlockedSince = &now
-		}
-		o.maybeWarnParked(state, state.BlockedSince, migrateBlockedWarnSignal)
-	} else {
-		o.maybeWarnParked(state, state.StartedAt, migrateStalledWarnSignal)
-	}
-	if err := o.persist(ctx); err != nil {
-		return err
-	}
-	return lifecycle.NewWaitErrorWithDuration(errors.New(state.Reason), migrateDriveSharingWaitDuration)
+	return o.parkItem(ctx, o.campaignSpec(), &state.CampaignItem, o.parkSubject(state))
 }
 
-// parkOnErr records "failed to <action>: <err>" as the container's reason and parks — every
-// infrastructure failure in the state machine funnels through here rather than failing the campaign.
-func (o *MigrateToDriveSharingOperation) parkOnErr(ctx context.Context, state *MigrateToDriveSharingContainerState, action string, err error) error {
-	state.Reason = fmt.Sprintf("failed to %s: %v", action, err)
-	return o.parkNode(ctx, state)
+// parkSubject names the container's node, with its sub-phase, in parked warnings.
+func (o *MigrateToDriveSharingOperation) parkSubject(state *MigrateToDriveSharingContainerState) string {
+	if state.SubPhase == "" {
+		return string(state.Node)
+	}
+	return fmt.Sprintf("%s (%s)", state.Node, state.SubPhase)
 }
 
-// maybeWarnParked emits signal's throttled Warning event if the container has been parked
-// (measured from since) long enough to warrant it. Pure observability.
-func (o *MigrateToDriveSharingOperation) maybeWarnParked(state *MigrateToDriveSharingContainerState, since *metav1.Time, signal parkedWarnSignal) {
-	if since == nil {
-		return
+func (o *MigrateToDriveSharingOperation) campaignSpec() *campaignSpec {
+	return &campaignSpec{
+		action:          consts.ActionMigrateToDriveSharing,
+		progressName:    "migration",
+		blocked:         migrateBlockedWarnSignal,
+		stalled:         migrateStalledWarnSignal,
+		campaignWarning: o.campaignParkWarning,
 	}
-	elapsed := time.Since(since.Time)
-	if !signal.shouldWarn(elapsed) {
-		return
-	}
-	detail := string(state.Node)
-	if state.SubPhase != "" {
-		detail = fmt.Sprintf("%s (%s)", state.Node, state.SubPhase)
-	}
-	// Rounded to minutes so two ticks landing in the same warn window produce identical messages
-	// the event recorder can aggregate into one event.
-	util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, signal.eventReason, consts.ActionMigrateToDriveSharing,
-		fmt.Sprintf("Node %s has been %s for %s: %s", detail, signal.description, elapsed.Round(time.Minute), state.Reason))
 }
 
-// maybeWarnParkedCampaign is maybeWarnParked's campaign-scoped sibling, keyed on the campaign's own
-// BlockedSince since a campaign-scope park has no container to attach to.
-func (o *MigrateToDriveSharingOperation) maybeWarnParkedCampaign(reason string) {
-	if o.results.BlockedSince == nil {
-		return
-	}
-	elapsed := time.Since(o.results.BlockedSince.Time)
-
-	// A campaign-scope park can catch a container already InFlight — drained but not rejoined —
-	// which is active impact, so it uses the stalled thresholds and names the container.
-	if idx := indexOfMigrationPhase(o.results.Containers, MigrateDriveSharingPhaseInFlight); idx >= 0 {
+// campaignParkWarning picks the warning for a campaign-scope park. It can catch a container already
+// InFlight — drained but not rejoined — which is active impact, so it uses the stalled thresholds
+// and names the container.
+func (o *MigrateToDriveSharingOperation) campaignParkWarning(elapsed time.Duration, reason string) (signal parkedWarnSignal, message string) {
+	if idx := indexOfPhase(o.results.Containers, CampaignPhaseInFlight); idx >= 0 {
 		state := o.results.Containers[idx]
-		if !migrateStalledWarnSignal.shouldWarn(elapsed) {
-			return
-		}
-		util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, migrateStalledWarnSignal.eventReason,
-			consts.ActionMigrateToDriveSharing, fmt.Sprintf(
-				"Drive container %s on node %s (%s) has been in flight for %s while the campaign is blocked: %s",
-				state.Container, state.Node, state.SubPhase, elapsed.Round(time.Minute), reason))
-		return
+		return migrateStalledWarnSignal, fmt.Sprintf(
+			"Drive container %s on node %s (%s) has been in flight for %s while the campaign is blocked: %s",
+			state.Container, state.Node, state.SubPhase, elapsed.Round(time.Minute), reason)
 	}
-
-	if !migrateCampaignParkedWarnSignal.shouldWarn(elapsed) {
-		return
-	}
-	util.RecordEvent(o.recorder, o.ownerRef, corev1.EventTypeWarning, migrateCampaignParkedWarnSignal.eventReason,
-		consts.ActionMigrateToDriveSharing, fmt.Sprintf(
-			"Drive-sharing migration of cluster %s has been %s for %s: %s",
-			o.results.Cluster, migrateCampaignParkedWarnSignal.description, elapsed.Round(time.Minute), reason))
+	return migrateCampaignParkedWarnSignal, fmt.Sprintf(
+		"Drive-sharing migration of cluster %s has been %s for %s: %s",
+		o.results.Cluster, migrateCampaignParkedWarnSignal.description, elapsed.Round(time.Minute), reason)
 }
 
-// failTerminally records err, marks the owner Failed, and returns a WaitError so the engine
-// requeues instead of hot-looping. Reserved for errors that cannot clear on their own.
+// parkOnErr records "failed to <action>: <err>" as the container's reason and parks.
+func (o *MigrateToDriveSharingOperation) parkOnErr(ctx context.Context, state *MigrateToDriveSharingContainerState, action string, err error) error {
+	return o.parkItemOnErr(ctx, o.campaignSpec(), &state.CampaignItem, o.parkSubject(state), action, err)
+}
+
+// failTerminally fails the campaign; see Campaign.failCampaign.
 func (o *MigrateToDriveSharingOperation) failTerminally(ctx context.Context, err error) error {
-	o.results.Err = err.Error()
-	if o.failureCallback != nil && !ownerFailed(o.ownerRef) {
-		// Guarded so a permanently-misconfigured campaign rewrites its status once, not every tick.
-		o.failureCallback(ctx) //nolint:errcheck // callback error is informational; returning primary error
-	}
-	return lifecycle.NewWaitErrorWithDuration(err, migrateDriveSharingWaitDuration)
+	return o.failCampaign(ctx, &o.results.CampaignStatus, err, nil)
 }
 
-// waitWithPersistedErr records a transient Plan failure and requeues, leaving the owner Running (a
-// resolvable condition, not Failed). Stamps BlockedSince on first park and emits the throttled
-// campaign-scoped Warning.
+// waitWithPersistedErr records a transient Plan failure and requeues; see Campaign.parkCampaign.
 func (o *MigrateToDriveSharingOperation) waitWithPersistedErr(ctx context.Context, err error) error {
-	o.results.Err = err.Error()
-	if o.results.BlockedSince == nil {
-		now := metav1.Now()
-		o.results.BlockedSince = &now
-	}
-	o.maybeWarnParkedCampaign(err.Error())
-	if perr := o.persist(ctx); perr != nil {
-		return perr
-	}
-	return lifecycle.NewWaitErrorWithDuration(err, migrateDriveSharingWaitDuration)
+	return o.parkCampaign(ctx, o.campaignSpec(), &o.results.CampaignStatus, err)
 }
 
-// persist writes the current result to the owner status via progressCallback.
 func (o *MigrateToDriveSharingOperation) persist(ctx context.Context) error {
-	if o.progressCallback == nil {
-		return nil
-	}
-	if err := o.progressCallback(ctx); err != nil {
-		return errors.Wrap(err, "failed to persist migration progress")
-	}
-	return nil
+	return o.persistProgress(ctx, o.campaignSpec().progressName)
 }

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -23,6 +24,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/ssdproxy"
+	"github.com/weka/weka-operator/pkg/util"
 )
 
 const (
@@ -211,7 +213,7 @@ func TestPlanParksWhileASignDrivesPolicyMatchesATargetNode(t *testing.T) {
 		t.Errorf("results.Err = %q, want it to name the blocking policy", op.results.Err)
 	}
 	// The campaign set is still planned, so status.result shows what is waiting.
-	if len(op.results.Containers) != 1 || op.results.Containers[0].Phase != MigrateDriveSharingPhasePending {
+	if len(op.results.Containers) != 1 || op.results.Containers[0].Phase != CampaignPhasePending {
 		t.Errorf("containers = %+v, want one Pending entry", op.results.Containers)
 	}
 }
@@ -232,6 +234,34 @@ func TestPlanRefusesASecondCampaign(t *testing.T) {
 	asMigrationWaitError(t, err)
 	if !strings.Contains(op.results.Err, "theirs") {
 		t.Errorf("results.Err = %q, want it to name the other campaign", op.results.Err)
+	}
+}
+
+// An in-flight container is already disrupted; only finishing it makes the node whole again.
+func TestPlanKeepsAnInFlightContainerAdvancingWhileAnotherCampaignExists(t *testing.T) {
+	withOperatorNamespace(t, migrationTestNamespace)
+
+	prior, err := json.Marshal(MigrateToDriveSharingResult{Containers: []MigrateToDriveSharingContainerState{{
+		Container: "drive-0", Node: "node-a", CampaignItem: CampaignItem{Phase: CampaignPhaseInFlight},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &weka.WekaManualOperation{
+		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: migrationTestNamespace, UID: "self"},
+		Status:     weka.WekaManualOperationStatus{Result: string(prior)},
+	}
+	other := &weka.WekaManualOperation{
+		ObjectMeta: metav1.ObjectMeta{Name: "theirs", Namespace: migrationTestNamespace, UID: "other"},
+		Spec:       weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionRotateSsdProxy},
+	}
+	op := newMigrationOp(t, newMigrationFakeClient(t, migrationCluster()), self, nil)
+	op.mgr = &rotateSsdProxyTestManager{reader: newFakeClient(t, other)}
+
+	_ = op.Plan(context.Background())
+
+	if strings.Contains(op.results.Err, "theirs") {
+		t.Errorf("results.Err = %q, want no exclusion while a container is in flight", op.results.Err)
 	}
 }
 
@@ -267,13 +297,13 @@ func TestAdvanceOnePausedDoesNotStartANewContainer(t *testing.T) {
 	op := newMigrationOp(t, newMigrationFakeClient(t), &weka.WekaManualOperation{}, nil)
 	op.payload.Paused = true
 	op.results.Containers = []MigrateToDriveSharingContainerState{
-		{Node: migrationTestNode, Container: "drive-0", Phase: MigrateDriveSharingPhasePending},
+		{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhasePending},
 	}
 
 	err := op.AdvanceOne(context.Background())
 
 	asMigrationWaitError(t, err)
-	if op.results.Containers[0].Phase != MigrateDriveSharingPhasePending {
+	if op.results.Containers[0].Phase != CampaignPhasePending {
 		t.Errorf("phase = %q, want it left Pending while paused", op.results.Containers[0].Phase)
 	}
 }
@@ -293,14 +323,14 @@ func TestStartPendingRecordsInventoryAndEntersDraining(t *testing.T) {
 	op := newMigrationOp(t, c, &weka.WekaManualOperation{}, []weka.WekaContainer{container})
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{
-		{Node: migrationTestNode, Container: "drive-0", Phase: MigrateDriveSharingPhasePending},
+		{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhasePending},
 	}
 
 	err := op.startPending(context.Background(), 0)
 
 	asMigrationWaitError(t, err)
 	state := op.results.Containers[0]
-	if state.Phase != MigrateDriveSharingPhaseInFlight || state.SubPhase != MigrateDriveSharingSubPhaseDraining {
+	if state.Phase != CampaignPhaseInFlight || state.SubPhase != MigrateDriveSharingSubPhaseDraining {
 		t.Fatalf("phase/subPhase = %q/%q, want InFlight/Draining", state.Phase, state.SubPhase)
 	}
 	if strings.Join(state.Serials, ",") != "S1,S2" {
@@ -400,13 +430,13 @@ func TestStartPendingParksWithoutHeadroom(t *testing.T) {
 	op := newMigrationOp(t, c, &weka.WekaManualOperation{}, []weka.WekaContainer{container})
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{
-		{Node: migrationTestNode, Container: "drive-0", Phase: MigrateDriveSharingPhasePending},
+		{Node: migrationTestNode, Container: "drive-0", Phase: CampaignPhasePending},
 	}
 
 	err := op.startPending(context.Background(), 0)
 
 	asMigrationWaitError(t, err)
-	if op.results.Containers[0].Phase != MigrateDriveSharingPhasePending {
+	if op.results.Containers[0].Phase != CampaignPhasePending {
 		t.Errorf("phase = %q, want it left Pending when the gate refuses", op.results.Containers[0].Phase)
 	}
 	if !strings.Contains(op.results.Containers[0].Reason, "headroom") {
@@ -425,7 +455,7 @@ func TestAdvanceDrainingSuppressesResignDeletesAndThenMovesToSigning(t *testing.
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseDraining,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseDraining,
 		Serials: []string{"S1"},
 	}}
 
@@ -473,7 +503,7 @@ func TestAdvanceSigningCreatesTheChildOperationThenVerifiesTheSharedAnnotation(t
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
 		Serials: []string{"S1"},
 	}}
 
@@ -555,7 +585,7 @@ func TestAdvanceSigningParksOnAFailedChildThenRecreatesIt(t *testing.T) {
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
 		Serials: []string{"S1"}, SignAttempts: 1,
 	}}
 
@@ -572,7 +602,7 @@ func TestAdvanceSigningParksOnAFailedChildThenRecreatesIt(t *testing.T) {
 	}
 
 	// Backoff elapsed: the child is removed, and the pass after that recreates it.
-	expired := metav1.NewTime(time.Now().Add(-2 * migrateDriveSharingSignRetryBackoff))
+	expired := metav1.NewTime(time.Now().Add(-2 * childSignRetryBackoff))
 	state.SignFailedAt = &expired
 	asMigrationWaitError(t, op.advanceInFlight(context.Background(), 0))
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: migrationTestNamespace, Name: "migrate-sign-drive-0"}, &weka.WekaManualOperation{}); !apierrors.IsNotFound(err) {
@@ -605,7 +635,7 @@ func TestAdvanceRejoiningCompletesOnTheReplacement(t *testing.T) {
 	op.results.Total = 1
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
 		Serials: []string{"S1"},
 	}}
 
@@ -613,7 +643,7 @@ func TestAdvanceRejoiningCompletesOnTheReplacement(t *testing.T) {
 
 	asMigrationWaitError(t, err)
 	state := op.results.Containers[0]
-	if state.Phase != MigrateDriveSharingPhaseDone {
+	if state.Phase != CampaignPhaseDone {
 		t.Fatalf("phase = %q, want Done", state.Phase)
 	}
 	if state.Replacement != "drive-9" {
@@ -651,11 +681,11 @@ func TestAdvanceRejoiningParksUntilTheReplacementIsReady(t *testing.T) {
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
 	}}
 
 	asMigrationWaitError(t, op.advanceInFlight(context.Background(), 0))
-	if op.results.Containers[0].Phase != MigrateDriveSharingPhaseInFlight {
+	if op.results.Containers[0].Phase != CampaignPhaseInFlight {
 		t.Errorf("phase = %q, want it held InFlight until virtual drives are allocated", op.results.Containers[0].Phase)
 	}
 	if !strings.Contains(op.results.Containers[0].Reason, "virtual drives") {
@@ -721,6 +751,20 @@ func TestChildSignOpNameFitsTheObjectNameLimit(t *testing.T) {
 	if childSignOpName("migrate", "drive-0") != "migrate-sign-drive-0" {
 		t.Errorf("short names must stay readable, got %q", childSignOpName("migrate", "drive-0"))
 	}
+	// Both keys put the cut right after a "." of an FQDN node name.
+	for _, key := range []string{"node-0123456789abcdefghij.lab.example.com", "node-0123456789abcdefghi.-lab.example.com"} {
+		name := childSignOpName("migrate-to-ssdproxy-v2", key)
+		if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+			t.Errorf("name %q is not a valid object name: %v", name, errs)
+		}
+	}
+	// A cut ending in a plain "-" is valid and must keep the name an in-flight child already has.
+	key := "drive-0123456789abcdefghi-jklmnopqrstuvwxyz"
+	full := "migrate-to-ssdproxy-v2-sign-" + key
+	suffix := "-" + util.GetHash(full, 8)
+	if want := full[:maxChildOpNameLength-len(suffix)] + suffix; !strings.HasSuffix(full[:maxChildOpNameLength-len(suffix)], "-") || childSignOpName("migrate-to-ssdproxy-v2", key) != want {
+		t.Errorf("childSignOpName(%q) = %q, want %q", key, childSignOpName("migrate-to-ssdproxy-v2", key), want)
+	}
 }
 
 // Finalize drops the migration annotation: with the campaign over, the validator exception is no
@@ -755,7 +799,7 @@ func TestResultRoundTripsThroughTheOwnerStatus(t *testing.T) {
 	op := &MigrateToDriveSharingOperation{results: MigrateToDriveSharingResult{
 		Cluster: "ns/c", Total: 2, Done: 1,
 		Containers: []MigrateToDriveSharingContainerState{{
-			Node: "node-a", Container: "drive-0", Phase: MigrateDriveSharingPhaseInFlight,
+			Node: "node-a", Container: "drive-0", Phase: CampaignPhaseInFlight,
 			SubPhase: MigrateDriveSharingSubPhaseSigning, Serials: []string{"S1"}, SignAttempts: 2,
 		}},
 	}}
@@ -793,7 +837,7 @@ func TestAdvanceSigningTrustsTheNodeAnnotationOverTheChildOperation(t *testing.T
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
 		Serials: []string{"S1"}, SignAttempts: 1,
 	}}
 
@@ -826,7 +870,7 @@ func TestAdvanceSigningNeverRecreatesAChildAfterADoneLatch(t *testing.T) {
 	op.cluster = migrationCluster()
 	op.results.Containers = []MigrateToDriveSharingContainerState{{
 		Node: migrationTestNode, Container: "drive-0",
-		Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
+		Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseSigning,
 		Serials: []string{"S1"},
 	}}
 
@@ -920,13 +964,13 @@ func TestFindReplacementPrefersDrainedNodeThenNewerElsewhere(t *testing.T) {
 		op.results.Total = 1
 		op.results.Containers = []MigrateToDriveSharingContainerState{{
 			Node: migrationTestNode, Container: "drive-0", StartedAt: &started,
-			Phase: MigrateDriveSharingPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
+			Phase: CampaignPhaseInFlight, SubPhase: MigrateDriveSharingSubPhaseRejoining,
 		}}
 
 		asMigrationWaitError(t, op.advanceInFlight(context.Background(), 0))
 
 		state := op.results.Containers[0]
-		if state.Phase != MigrateDriveSharingPhaseDone || state.Replacement != "drive-11" {
+		if state.Phase != CampaignPhaseDone || state.Replacement != "drive-11" {
 			t.Fatalf("state = %+v, want Done with replacement drive-11", state)
 		}
 		var elsewhereEvents int
@@ -1012,7 +1056,7 @@ func TestPlanIgnoresASharedSignDrivesPolicy(t *testing.T) {
 	c := newMigrationFakeClient(t, migrationCluster(), migrationNode(nil), policy)
 	op := newMigrationOp(t, c, &weka.WekaManualOperation{}, nil)
 
-	if err := op.refuseIfSignPolicyMatches(context.Background(), []weka.NodeName{migrationTestNode}); err != nil {
+	if err := refuseIfSignPolicyMatches(context.Background(), op.client, []weka.NodeName{migrationTestNode}, false); err != nil {
 		t.Fatalf("shared policy must not block the campaign: %v", err)
 	}
 }

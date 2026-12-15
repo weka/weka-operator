@@ -28,6 +28,7 @@ import (
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/controllers/factory"
+	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/controllers/upgrade"
 	"github.com/weka/weka-operator/internal/controllers/utils"
@@ -674,6 +675,13 @@ func (r *wekaClusterReconcilerLoop) handleImageUpgrade(ctx context.Context) erro
 	}
 
 	if cluster.Spec.GetOverrides().UpgradeAllAtOnce {
+		held, holdErr := r.ssdProxyV2Holds(ctx, r.containers, targetImage)
+		if holdErr != nil {
+			return holdErr
+		}
+		if len(held) > 0 {
+			return r.waitForSsdProxyV2("unset upgradeAllAtOnce for the ssdproxy v1->v2 upgrade: " + strings.Join(held, "; "))
+		}
 		replace, replaceErr := replaceEnvoy()
 		if replaceErr != nil {
 			return replaceErr
@@ -777,10 +785,8 @@ func (r *wekaClusterReconcilerLoop) handleImageUpgrade(ctx context.Context) erro
 
 	r.emitClusterUpgradeCustomEvent(ctx)
 
-	uController := upgrade.NewUpgradeController(r.getClient(), driveContainers, targetImage)
-	err = uController.RollingUpgrade(ctx)
-	if err != nil {
-		return err
+	if rollErr := r.rollDriveContainers(ctx, driveContainers, targetImage); rollErr != nil {
+		return rollErr
 	}
 
 	computeContainers, err := clusterService.GetOwnedContainers(ctx, weka.WekaContainerModeCompute)
@@ -804,7 +810,7 @@ func (r *wekaClusterReconcilerLoop) handleImageUpgrade(ctx context.Context) erro
 		}
 	}
 
-	uController = upgrade.NewUpgradeController(r.getClient(), computeContainers, targetImage)
+	uController := upgrade.NewUpgradeController(r.getClient(), computeContainers, targetImage)
 	err = uController.RollingUpgrade(ctx)
 	if err != nil {
 		return err
@@ -908,6 +914,64 @@ func (r *wekaClusterReconcilerLoop) handleImageUpgrade(ctx context.Context) erro
 	return nil
 }
 
+// rollDriveContainers rolls the drive containers one at a time, unless ssdProxyV2Holds holds one: then
+// nothing is patched until migrate-to-ssdproxy-v2 flips those nodes and aligns their containers itself.
+func (r *wekaClusterReconcilerLoop) rollDriveContainers(ctx context.Context, containers []*weka.WekaContainer, targetImage string) error {
+	held, err := r.ssdProxyV2Holds(ctx, containers, targetImage)
+	if err != nil {
+		return err
+	}
+	if len(held) > 0 {
+		return r.waitForSsdProxyV2(strings.Join(held, "; "))
+	}
+	return upgrade.NewUpgradeController(r.getClient(), containers, targetImage).RollingUpgrade(ctx)
+}
+
+// waitForSsdProxyV2 holds the upgrade with msg. The hold can last hours, so the event is throttled.
+func (r *wekaClusterReconcilerLoop) waitForSsdProxyV2(msg string) error {
+	_ = r.RecordEventThrottled(v1.EventTypeNormal, "WaitingForSsdProxyV2", consts.ActionUpgrade, msg, 10*time.Minute) //nolint:errcheck // error is intentionally ignored
+	return lifecycle.NewWaitError(errors.New(msg))
+}
+
+// ssdProxyV2Holds returns why, per node, the drive-sharing drive containers that still need
+// targetImage while it needs ssdproxy v2 and their node's ssdproxy is not on v2: v1 and v2 do not mix,
+// so an in-place upgrade would leave their drives INACTIVE.
+func (r *wekaClusterReconcilerLoop) ssdProxyV2Holds(ctx context.Context, containers []*weka.WekaContainer, targetImage string) (reasons []string, err error) {
+	var pending []*weka.WekaContainer
+	for _, container := range containers {
+		if container.Spec.Mode == weka.WekaContainerModeDrive && container.Spec.Image != targetImage &&
+			container.UsesDriveSharing() && container.GetNodeAffinity() != "" {
+			pending = append(pending, container)
+		}
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	flags, err := r.GetFeatureFlags(ctx)
+	if err != nil || !flags.SsdProxyVidLabelAdd {
+		return nil, err
+	}
+	for _, container := range pending {
+		node := string(container.GetNodeAffinity())
+		reason := fmt.Sprintf("waiting for ssdproxy v2 on node %s (run migrate-to-ssdproxy-v2)", node)
+		proxy, err := discovery.GetSsdProxyOnNode(ctx, r.getClient(), container.GetNodeAffinity())
+		var notFound *discovery.SsdProxyNotFoundError
+		if errors.As(err, &notFound) {
+			reason = fmt.Sprintf("waiting for the ssdproxy on node %s", node)
+		} else if err != nil {
+			return nil, err
+		} else if v2, err := operations.ProxyRunsSsdProxyV2(ctx, r.Manager, proxy); err != nil {
+			return nil, err
+		} else if v2 {
+			continue
+		}
+		if !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
+	return reasons, nil
+}
+
 // frontendRollOrder puts each forwarder directly behind the S3 container sharing its node, there being at
 // most one forwarder per node. The forwarder is WEKA software version-locked to the S3 container it fronts,
 // so the pair has to cross to the target image together before the next S3 container is taken down.
@@ -978,8 +1042,7 @@ func (r *wekaClusterReconcilerLoop) prepareUpgradePhase(ctx context.Context, nam
 	if err != nil {
 		return errors.Wrap(err, "failed to get upgrade phase")
 	}
-	normalized := strings.ReplaceAll(strings.ToLower(phase), "_", "")
-	open := strings.Contains(normalized, phaseKeyword)
+	open := services.UpgradePhaseOpen(phase, phaseKeyword)
 	logger.Info("Current upgrade phase", "phase", phase, "keyword", phaseKeyword, "open", open)
 	if open {
 		return nil

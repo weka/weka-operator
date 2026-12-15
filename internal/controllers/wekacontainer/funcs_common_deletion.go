@@ -72,6 +72,14 @@ func (r *containerReconcilerLoop) finalizeContainer(ctx context.Context) error {
 		}
 	}
 
+	// One proxy per node, so no label means no proxy.
+	if r.node != nil && r.container.IsSSDProxyContainer() {
+		err = r.setSsdProxyVersionLabel(ctx, "")
+		if err != nil {
+			return err
+		}
+	}
+
 	r.forgetCsiTracking()
 
 	// remove csi node topology labels

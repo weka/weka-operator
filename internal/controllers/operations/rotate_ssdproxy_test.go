@@ -55,7 +55,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 			{
 				Node:          "node-a",
 				ProxyName:     "proxy-a",
-				Phase:         RotateSsdProxyPhaseInFlight,
+				Phase:         CampaignPhaseInFlight,
 				PreviousImage: "registry/ssdproxy:v1",
 				StartedAt:     &started,
 				Reason:        "waiting for pod restart",
@@ -76,8 +76,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			t.Errorf("expected no dropped nodes, got %+v", dropped)
 		}
 		n := got[0]
-		if n.Phase != RotateSsdProxyPhaseInFlight {
-			t.Errorf("Phase = %q, want %q", n.Phase, RotateSsdProxyPhaseInFlight)
+		if n.Phase != CampaignPhaseInFlight {
+			t.Errorf("Phase = %q, want %q", n.Phase, CampaignPhaseInFlight)
 		}
 		if n.PreviousImage != "registry/ssdproxy:v1" {
 			t.Errorf("PreviousImage = %q, want preserved", n.PreviousImage)
@@ -101,8 +101,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("expected 1 node, got %d", len(got))
 		}
-		if got[0].Phase != RotateSsdProxyPhasePending {
-			t.Errorf("Phase = %q, want %q", got[0].Phase, RotateSsdProxyPhasePending)
+		if got[0].Phase != CampaignPhasePending {
+			t.Errorf("Phase = %q, want %q", got[0].Phase, CampaignPhasePending)
 		}
 		if got[0].ProxyName != "proxy-new" || got[0].Image != "registry/ssdproxy:v1" {
 			t.Errorf("unexpected node state: %+v", got[0])
@@ -111,8 +111,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 
 	t.Run("node that no longer has a proxy is dropped", func(t *testing.T) {
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-gone", ProxyName: "proxy-gone", Phase: RotateSsdProxyPhasePending},
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending},
+			{Node: "node-gone", ProxyName: "proxy-gone", Phase: CampaignPhasePending},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -136,10 +136,10 @@ func TestMergeCampaignNodes(t *testing.T) {
 
 	t.Run("a dropped InFlight or Done node is reported so Plan can warn about it", func(t *testing.T) {
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-inflight", ProxyName: "proxy-inflight", Phase: RotateSsdProxyPhaseInFlight, PreviousImage: "registry/ssdproxy:v1"},
-			{Node: "node-done", ProxyName: "proxy-done", Phase: RotateSsdProxyPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: targetImage},
-			{Node: "node-pending", ProxyName: "proxy-pending", Phase: RotateSsdProxyPhasePending},
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending},
+			{Node: "node-inflight", ProxyName: "proxy-inflight", Phase: CampaignPhaseInFlight, PreviousImage: "registry/ssdproxy:v1"},
+			{Node: "node-done", ProxyName: "proxy-done", Phase: CampaignPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: targetImage},
+			{Node: "node-pending", ProxyName: "proxy-pending", Phase: CampaignPhasePending},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -158,10 +158,10 @@ func TestMergeCampaignNodes(t *testing.T) {
 		for _, n := range dropped {
 			droppedByNode[n.Node] = n
 		}
-		if n, ok := droppedByNode["node-inflight"]; !ok || n.Phase != RotateSsdProxyPhaseInFlight {
+		if n, ok := droppedByNode["node-inflight"]; !ok || n.Phase != CampaignPhaseInFlight {
 			t.Errorf("expected node-inflight to be reported dropped with Phase InFlight, got %+v (present=%v)", n, ok)
 		}
-		if n, ok := droppedByNode["node-done"]; !ok || n.Phase != RotateSsdProxyPhaseDone {
+		if n, ok := droppedByNode["node-done"]; !ok || n.Phase != CampaignPhaseDone {
 			t.Errorf("expected node-done to be reported dropped with Phase Done, got %+v (present=%v)", n, ok)
 		}
 		if _, ok := droppedByNode["node-pending"]; ok {
@@ -180,8 +180,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("expected 1 node, got %d", len(got))
 		}
-		if got[0].Phase != RotateSsdProxyPhaseSkipped {
-			t.Errorf("Phase = %q, want %q", got[0].Phase, RotateSsdProxyPhaseSkipped)
+		if got[0].Phase != CampaignPhaseSkipped {
+			t.Errorf("Phase = %q, want %q", got[0].Phase, CampaignPhaseSkipped)
 		}
 		if got[0].Reason != "" {
 			t.Errorf("Reason = %q, want cleared on Skipped", got[0].Reason)
@@ -193,7 +193,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 		// InFlight forever.
 		blockedSince := metav1.NewTime(time.Now().Add(-20 * time.Minute))
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight, Reason: "waiting for pod restart", BlockedSince: &blockedSince},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight, Reason: "waiting for pod restart", BlockedSince: &blockedSince},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -202,8 +202,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhaseSkipped {
-			t.Errorf("Phase = %q, want %q", got[0].Phase, RotateSsdProxyPhaseSkipped)
+		if got[0].Phase != CampaignPhaseSkipped {
+			t.Errorf("Phase = %q, want %q", got[0].Phase, CampaignPhaseSkipped)
 		}
 		if got[0].Reason != "" {
 			t.Errorf("Reason = %q, want cleared", got[0].Reason)
@@ -225,7 +225,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 			{
 				Node:          "node-a",
 				ProxyName:     "proxy-a",
-				Phase:         RotateSsdProxyPhaseInFlight,
+				Phase:         CampaignPhaseInFlight,
 				PreviousImage: "registry/ssdproxy:v1",
 				StartedAt:     &started,
 			},
@@ -238,8 +238,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhaseInFlight {
-			t.Errorf("Phase = %q, want %q — the InFlight marker must survive so advanceInFlight can run the post-rotation checks", got[0].Phase, RotateSsdProxyPhaseInFlight)
+		if got[0].Phase != CampaignPhaseInFlight {
+			t.Errorf("Phase = %q, want %q — the InFlight marker must survive so advanceInFlight can run the post-rotation checks", got[0].Phase, CampaignPhaseInFlight)
 		}
 		if got[0].StartedAt == nil || !got[0].StartedAt.Equal(&started) {
 			t.Errorf("StartedAt = %v, want preserved %v (drives the stuck-warning timer)", got[0].StartedAt, started)
@@ -250,7 +250,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 		// Terminal-phase stability. countDoneOrSkipped treats Done and Skipped alike so progress is
 		// unaffected either way, but Done carries the "we rotated it" information Skipped loses.
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: targetImage},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: targetImage},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -259,8 +259,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhaseDone {
-			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, RotateSsdProxyPhaseDone)
+		if got[0].Phase != CampaignPhaseDone {
+			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, CampaignPhaseDone)
 		}
 	})
 
@@ -269,7 +269,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 		// campaign's target, so the Skipped idempotency check does not fire, and nothing else in
 		// mergeCampaignNodes resets a known node's Phase.
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseDone, Image: targetImage},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseDone, Image: targetImage},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -278,8 +278,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhaseDone {
-			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, RotateSsdProxyPhaseDone)
+		if got[0].Phase != CampaignPhaseDone {
+			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, CampaignPhaseDone)
 		}
 	})
 
@@ -288,7 +288,7 @@ func TestMergeCampaignNodes(t *testing.T) {
 		// differ from this campaign's target. Skipped is a claim about the CURRENT image, so it must
 		// not survive the drift, or the node is silently never re-rotated.
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseSkipped},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseSkipped},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -297,14 +297,14 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhasePending {
-			t.Errorf("Phase = %q, want %q", got[0].Phase, RotateSsdProxyPhasePending)
+		if got[0].Phase != CampaignPhasePending {
+			t.Errorf("Phase = %q, want %q", got[0].Phase, CampaignPhasePending)
 		}
 	})
 
 	t.Run("an InFlight node whose proxy is off the target image is left InFlight, not reset by the Skipped drift rule", func(t *testing.T) {
 		previous := []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight, Reason: "waiting for pod restart"},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight, Reason: "waiting for pod restart"},
 		}
 		targets := []targetProxy{
 			{node: "node-a", container: weka.WekaContainer{
@@ -313,8 +313,8 @@ func TestMergeCampaignNodes(t *testing.T) {
 			}},
 		}
 		got, _ := mergeCampaignNodes(previous, targets, targetImage)
-		if got[0].Phase != RotateSsdProxyPhaseInFlight {
-			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, RotateSsdProxyPhaseInFlight)
+		if got[0].Phase != CampaignPhaseInFlight {
+			t.Errorf("Phase = %q, want preserved %q", got[0].Phase, CampaignPhaseInFlight)
 		}
 	})
 
@@ -506,7 +506,7 @@ func TestPlanErrorsReachTheOwnerStatus(t *testing.T) {
 		op := newOp(&weka.WekaManualOperation{}, &failed, &progressed)
 		op.recorder = recorder
 		op.results.Nodes = []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight, PreviousImage: "registry/ssdproxy:v1", Image: "registry/ssdproxy:v2"},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight, PreviousImage: "registry/ssdproxy:v1", Image: "registry/ssdproxy:v2"},
 		}
 
 		if err := op.failTerminally(context.Background(), errors.New("no target image")); err == nil {
@@ -529,7 +529,7 @@ func TestPlanErrorsReachTheOwnerStatus(t *testing.T) {
 		op := newOp(&weka.WekaManualOperation{}, &failed, &progressed)
 		op.recorder = recorder
 		op.results.Nodes = []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseDone},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseDone},
 		}
 
 		if err := op.failTerminally(context.Background(), errors.New("no target image")); err == nil {
@@ -549,7 +549,7 @@ func TestPlanErrorsReachTheOwnerStatus(t *testing.T) {
 		op := newOp(&weka.WekaManualOperation{Status: weka.WekaManualOperationStatus{Status: "Failed"}}, &failed, &progressed)
 		op.recorder = recorder
 		op.results.Nodes = []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight},
 		}
 
 		err := op.failTerminally(context.Background(), errors.New("no target image"))
@@ -617,14 +617,14 @@ func TestPlanErrorsReachTheOwnerStatus(t *testing.T) {
 	})
 
 	t.Run("a campaign-scope park with an InFlight node emits Stalled naming that node, not the generic Blocked message", func(t *testing.T) {
-		// refuseIfAnotherCampaignRunning fires from Plan, before AdvanceOne runs, so it can catch a node
+		// refuseIfCampaignRunning fires from Plan, before AdvanceOne runs, so it can catch a node
 		// already InFlight from a previous cycle. That node is patched but unverified, which is active
 		// impact like a stuck node -- so it must use the Stuck thresholds/reason and name the node.
 		recorder := events.NewFakeRecorder(10)
 		op := newOp(&weka.WekaManualOperation{}, new(int), new(int))
 		op.recorder = recorder
 		op.results.Nodes = []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight},
 		}
 		// 5m (Stuck threshold) + 10s lands inside the 30s warn window; shouldWarn is modulo-repeat, so
 		// don't just clear the threshold -- land inside the window or it silently doesn't fire.
@@ -715,7 +715,7 @@ func (f *fakeSsdProxyKubeService) GetNodes(_ context.Context, _ map[string]strin
 }
 
 // newPlanTestManager backs the API reader with an empty fake client, so
-// refuseIfAnotherCampaignRunning sees no conflicting campaign.
+// refuseIfCampaignRunning sees no conflicting campaign.
 func newPlanTestManager(t *testing.T) ctrl.Manager {
 	t.Helper()
 	return &rotateSsdProxyTestManager{reader: newFakeClient(t)}
@@ -748,8 +748,8 @@ func TestPlanEarlyReturnsPreservePriorCampaignState(t *testing.T) {
 		Total:       2,
 		Done:        1,
 		Nodes: []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: "registry/ssdproxy:v2"},
-			{Node: "node-b", ProxyName: "proxy-b", Phase: RotateSsdProxyPhasePending},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseDone, PreviousImage: "registry/ssdproxy:v1", Image: "registry/ssdproxy:v2"},
+			{Node: "node-b", ProxyName: "proxy-b", Phase: CampaignPhasePending},
 		},
 	}
 	previousJSON, err := json.Marshal(previous)
@@ -896,8 +896,8 @@ func TestPlanFailsTerminallyWhenResolvedTargetImageChanges(t *testing.T) {
 		Total:       2,
 		Done:        1,
 		Nodes: []RotateSsdProxyNodeState{
-			{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseDone, PreviousImage: "registry/ssdproxy:v0", Image: "registry/ssdproxy:v1"},
-			{Node: "node-b", ProxyName: "proxy-b", Phase: RotateSsdProxyPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"},
+			{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseDone, PreviousImage: "registry/ssdproxy:v0", Image: "registry/ssdproxy:v1"},
+			{Node: "node-b", ProxyName: "proxy-b", Phase: CampaignPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"},
 		},
 	}
 	previousJSON, err := json.Marshal(previous)
@@ -960,6 +960,9 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			ownerRef: self,
 		}
 	}
+	refuse := func(op *RotateSsdProxyOperation) error {
+		return refuseIfCampaignRunning(context.Background(), op.mgr, op.ownerRef)
+	}
 
 	t.Run("two non-terminal campaigns both refuse, each naming the other", func(t *testing.T) {
 		other := &weka.WekaManualOperation{
@@ -968,7 +971,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			Status:     weka.WekaManualOperationStatus{Status: "Running"},
 		}
 
-		selfSideErr := newOp(other).refuseIfAnotherCampaignRunning(context.Background())
+		selfSideErr := refuse(newOp(other))
 		if selfSideErr == nil || !strings.Contains(selfSideErr.Error(), "other") {
 			t.Errorf("self-side error = %v, want it to name %q", selfSideErr, "other")
 		}
@@ -978,7 +981,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			mgr:      &rotateSsdProxyTestManager{reader: newFakeClient(t, self, other)},
 			ownerRef: other,
 		}
-		otherSideErr := otherOp.refuseIfAnotherCampaignRunning(context.Background())
+		otherSideErr := refuse(otherOp)
 		if otherSideErr == nil || !strings.Contains(otherSideErr.Error(), "self") {
 			t.Errorf("other-side error = %v, want it to name %q", otherSideErr, "self")
 		}
@@ -990,7 +993,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			Spec:       weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionRotateSsdProxy},
 			Status:     weka.WekaManualOperationStatus{Status: "Done"},
 		}
-		if err := newOp(other).refuseIfAnotherCampaignRunning(context.Background()); err != nil {
+		if err := refuse(newOp(other)); err != nil {
 			t.Errorf("expected no refusal against a Done campaign, got: %v", err)
 		}
 	})
@@ -1001,7 +1004,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			Spec:       weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionRotateSsdProxy},
 			Status:     weka.WekaManualOperationStatus{Status: "Failed"},
 		}
-		if err := newOp(other).refuseIfAnotherCampaignRunning(context.Background()); err != nil {
+		if err := refuse(newOp(other)); err != nil {
 			t.Errorf("expected no refusal against a Failed campaign, got: %v", err)
 		}
 	})
@@ -1021,7 +1024,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			Spec:   weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionRotateSsdProxy},
 			Status: weka.WekaManualOperationStatus{Status: "Running"},
 		}
-		if err := newOp(other).refuseIfAnotherCampaignRunning(context.Background()); err != nil {
+		if err := refuse(newOp(other)); err != nil {
 			t.Errorf("expected no refusal against a deleted campaign, got: %v", err)
 		}
 	})
@@ -1033,7 +1036,7 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "ns", UID: "other-uid"},
 			Spec:       weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionRotateSsdProxy},
 		}
-		if err := newOp(other).refuseIfAnotherCampaignRunning(context.Background()); err == nil {
+		if err := refuse(newOp(other)); err == nil {
 			t.Error("expected a refusal against an other with empty status")
 		}
 	})
@@ -1044,13 +1047,13 @@ func TestRefuseIfAnotherCampaignRunning(t *testing.T) {
 			Spec:       weka.WekaManualOperationSpec{Action: weka.WekaManualOperationActionCleanStaleVirtualDrives},
 			Status:     weka.WekaManualOperationStatus{Status: "Running"},
 		}
-		if err := newOp(other).refuseIfAnotherCampaignRunning(context.Background()); err != nil {
+		if err := refuse(newOp(other)); err != nil {
 			t.Errorf("expected no refusal against a different action, got: %v", err)
 		}
 	})
 
 	t.Run("self is excluded by UID", func(t *testing.T) {
-		if err := newOp().refuseIfAnotherCampaignRunning(context.Background()); err != nil {
+		if err := refuse(newOp()); err != nil {
 			t.Errorf("expected no refusal when self is the only listed campaign, got: %v", err)
 		}
 	})
@@ -1134,7 +1137,7 @@ func TestAdvancePendingParksOnLiveProxyFetchError(t *testing.T) {
 		ownerRef:         &weka.WekaManualOperation{},
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
-			Nodes: []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending}},
+			Nodes: []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending}},
 		},
 	}
 
@@ -1146,8 +1149,8 @@ func TestAdvancePendingParksOnLiveProxyFetchError(t *testing.T) {
 	if !strings.Contains(op.results.Nodes[0].Reason, "get proxy container") {
 		t.Errorf("Nodes[0].Reason = %q, want it to name the fetch failure", op.results.Nodes[0].Reason)
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhasePending {
-		t.Errorf("Nodes[0].Phase = %q, want unchanged %q (never reached the gate)", op.results.Nodes[0].Phase, RotateSsdProxyPhasePending)
+	if op.results.Nodes[0].Phase != CampaignPhasePending {
+		t.Errorf("Nodes[0].Phase = %q, want unchanged %q (never reached the gate)", op.results.Nodes[0].Phase, CampaignPhasePending)
 	}
 	if persisted != 1 {
 		t.Errorf("progressCallback calls = %d, want 1", persisted)
@@ -1176,7 +1179,7 @@ func TestAdvancePendingParksOnGateError(t *testing.T) {
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending}},
 		},
 	}
 
@@ -1188,8 +1191,8 @@ func TestAdvancePendingParksOnGateError(t *testing.T) {
 	if !strings.Contains(op.results.Nodes[0].Reason, "evaluate disruption gate") {
 		t.Errorf("Nodes[0].Reason = %q, want it to name the gate failure", op.results.Nodes[0].Reason)
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhasePending {
-		t.Errorf("Nodes[0].Phase = %q, want unchanged %q (a gate error must never advance to InFlight)", op.results.Nodes[0].Phase, RotateSsdProxyPhasePending)
+	if op.results.Nodes[0].Phase != CampaignPhasePending {
+		t.Errorf("Nodes[0].Phase = %q, want unchanged %q (a gate error must never advance to InFlight)", op.results.Nodes[0].Phase, CampaignPhasePending)
 	}
 	if op.results.Nodes[0].PreviousImage != "" {
 		t.Errorf("Nodes[0].PreviousImage = %q, want empty (never reached the intent-before-action persist)", op.results.Nodes[0].PreviousImage)
@@ -1232,7 +1235,7 @@ func TestAdvanceInFlightSkipsRecoveryWhenAlreadyOnTarget(t *testing.T) {
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight}},
 		},
 	}
 
@@ -1274,7 +1277,7 @@ func TestAdvanceInFlightParksWhenPodIsGoneButProxyIsOnTarget(t *testing.T) {
 		progressCallback: func(context.Context) error { return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight}},
 		},
 	}
 
@@ -1286,7 +1289,7 @@ func TestAdvanceInFlightParksWhenPodIsGoneButProxyIsOnTarget(t *testing.T) {
 	if got := op.results.Nodes[0].Reason; got != "pod deleted, waiting for recreation" {
 		t.Errorf("Nodes[0].Reason = %q, want %q", got, "pod deleted, waiting for recreation")
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
 		t.Errorf("Nodes[0].Phase = %q, want still InFlight (a missing pod is not a failure)", op.results.Nodes[0].Phase)
 	}
 }
@@ -1314,7 +1317,7 @@ func TestAdvanceInFlightRecoveryBranchParksOnGateError(t *testing.T) {
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"}},
 		},
 	}
 
@@ -1326,8 +1329,8 @@ func TestAdvanceInFlightRecoveryBranchParksOnGateError(t *testing.T) {
 	if !strings.Contains(op.results.Nodes[0].Reason, "re-apply target image") {
 		t.Errorf("Nodes[0].Reason = %q, want it to name the re-apply failure", op.results.Nodes[0].Reason)
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
-		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, RotateSsdProxyPhaseInFlight)
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
+		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, CampaignPhaseInFlight)
 	}
 	// The live proxy must still be unpatched -- a gate error must never reach patchProxyImage.
 	live := &weka.WekaContainer{}
@@ -1378,7 +1381,7 @@ func TestAdvancePendingPersistsBeforePatchingWhenGateAllows(t *testing.T) {
 		progressCallback: func(context.Context) error { log = append(log, "persist"); return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending}},
 		},
 	}
 
@@ -1398,8 +1401,8 @@ func TestAdvancePendingPersistsBeforePatchingWhenGateAllows(t *testing.T) {
 		}
 	}
 
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
-		t.Errorf("Nodes[0].Phase = %q, want %q", op.results.Nodes[0].Phase, RotateSsdProxyPhaseInFlight)
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
+		t.Errorf("Nodes[0].Phase = %q, want %q", op.results.Nodes[0].Phase, CampaignPhaseInFlight)
 	}
 	if op.results.Nodes[0].PreviousImage != "registry/ssdproxy:v1" {
 		t.Errorf("Nodes[0].PreviousImage = %q, want %q", op.results.Nodes[0].PreviousImage, "registry/ssdproxy:v1")
@@ -1439,7 +1442,7 @@ func TestAdvancePendingLeavesNodeInFlightWhenPatchFailsAfterGateAllows(t *testin
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhasePending}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhasePending}},
 		},
 	}
 
@@ -1451,8 +1454,8 @@ func TestAdvancePendingLeavesNodeInFlightWhenPatchFailsAfterGateAllows(t *testin
 	if !strings.Contains(op.results.Nodes[0].Reason, "patch proxy image") {
 		t.Errorf("Nodes[0].Reason = %q, want it to name the patch failure", op.results.Nodes[0].Reason)
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
-		t.Errorf("Nodes[0].Phase = %q, want %q (already persisted before the patch failed, must not roll back)", op.results.Nodes[0].Phase, RotateSsdProxyPhaseInFlight)
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
+		t.Errorf("Nodes[0].Phase = %q, want %q (already persisted before the patch failed, must not roll back)", op.results.Nodes[0].Phase, CampaignPhaseInFlight)
 	}
 	if op.results.Nodes[0].PreviousImage != "registry/ssdproxy:v1" {
 		t.Errorf("Nodes[0].PreviousImage = %q, want %q", op.results.Nodes[0].PreviousImage, "registry/ssdproxy:v1")
@@ -1493,7 +1496,7 @@ func TestAdvanceInFlightRecoveryRepatchesWhenGateAllows(t *testing.T) {
 			// Stale block state from the previous cycle, as a crash between gate and patch leaves it.
 			Blocked: []ClusterVerdict{{Namespace: "ns", Name: "cluster-a", Allowed: false, Reason: "rebuild is moving data"}},
 			Nodes: []RotateSsdProxyNodeState{{
-				Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight,
+				Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight,
 				PreviousImage: "registry/ssdproxy:v0", Reason: "pod deleted, waiting for recreation",
 			}},
 		},
@@ -1520,8 +1523,8 @@ func TestAdvanceInFlightRecoveryRepatchesWhenGateAllows(t *testing.T) {
 	if live.Spec.Image != "registry/ssdproxy:v2" {
 		t.Errorf("live proxy image = %q, want re-patched to target %q", live.Spec.Image, "registry/ssdproxy:v2")
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
-		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, RotateSsdProxyPhaseInFlight)
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
+		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, CampaignPhaseInFlight)
 	}
 	if persisted != 1 {
 		t.Errorf("progressCallback calls = %d, want 1", persisted)
@@ -1553,7 +1556,7 @@ func TestAdvanceInFlightRecoveryParksWhenGateBlocks(t *testing.T) {
 		progressCallback: func(context.Context) error { persisted++; return nil },
 		results: RotateSsdProxyResult{
 			TargetImage: "registry/ssdproxy:v2",
-			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: RotateSsdProxyPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"}},
+			Nodes:       []RotateSsdProxyNodeState{{Node: "node-a", ProxyName: "proxy-a", Phase: CampaignPhaseInFlight, PreviousImage: "registry/ssdproxy:v0"}},
 		},
 	}
 
@@ -1565,8 +1568,8 @@ func TestAdvanceInFlightRecoveryParksWhenGateBlocks(t *testing.T) {
 	if op.results.Nodes[0].Reason != "rebuild in progress" {
 		t.Errorf("Nodes[0].Reason = %q, want the gate's blocking reason %q", op.results.Nodes[0].Reason, "rebuild in progress")
 	}
-	if op.results.Nodes[0].Phase != RotateSsdProxyPhaseInFlight {
-		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, RotateSsdProxyPhaseInFlight)
+	if op.results.Nodes[0].Phase != CampaignPhaseInFlight {
+		t.Errorf("Nodes[0].Phase = %q, want unchanged %q", op.results.Nodes[0].Phase, CampaignPhaseInFlight)
 	}
 	if len(op.results.Blocked) != 1 || op.results.Blocked[0].Reason != "rebuild in progress" {
 		t.Errorf("results.Blocked = %+v, want the blocking verdict recorded", op.results.Blocked)
