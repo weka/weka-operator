@@ -988,6 +988,18 @@ admissionPolicies:
   #   # explicit value back to 0 (operator-derived).
   #   cluster_cores_decrease:               default  # strict: error  | relaxed: error
   #
+  #   # A new spec.nfs.ipRanges or spec.smbw.ipRanges entry that does not parse (not an IP, reversed,
+  #   # octet above 255), contains whitespace, or overlaps another entry of the same cluster is
+  #   # denied. Both take a single IP, a-b, or IPv4 short form a-N; smbw entries may also be CIDRs
+  #   # and comma-separated lists of these whose pieces do not overlap. Entries already present on
+  #   # the cluster are not re-checked.
+  #   cluster_ip_ranges:                    default  # strict: error  | relaxed: error
+  #
+  #   # A new ipRanges entry that overlaps an entry of another WekaCluster (a cluster in another
+  #   # namespace is not named). Warn by default: the check reads the cache, so concurrent applies
+  #   # can both pass it.
+  #   cluster_ip_ranges_cross_cluster:      default  # strict: warn   | relaxed: warn
+  #
   #   # An update that changes the cluster's DERIVED sizing mode (auto-full-drives vs explicit
   #   # container counts vs capacity) while drive containers already exist is denied — the two sizing
   #   # regimes would plan the same drives differently, and nothing ever removes the surplus. Some

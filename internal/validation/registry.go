@@ -41,9 +41,12 @@ var (
 	}
 
 	// Update-only registries: validators that require both old and new objects.
+	// WekaClusterUpdate also runs on WekaCluster create, with a nil oldObj.
 	WekaClusterUpdate = []UpdateValidator{
 		&clusterCoresDecrease{},
 		&clusterSizingModeFlip{},
+		&clusterIpRanges{},
+		&clusterIpRangesCrossCluster{},
 	}
 	WekaContainerUpdate = []UpdateValidator{
 		&containerCoresDecrease{},

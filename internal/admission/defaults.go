@@ -62,6 +62,9 @@ var (
 	// of strict/relaxed mode — decreasing cores is never a safe operation.
 	wekaClusterUpdateDefaults = map[string]PolicyDefaults{
 		"cluster_cores_decrease": {Strict: Error, Relaxed: Error},
+		"cluster_ip_ranges":      {Strict: Error, Relaxed: Error},
+		// Warn: the check reads the cache, so it can miss a concurrent apply or fail to list.
+		"cluster_ip_ranges_cross_cluster": {Strict: Warn, Relaxed: Warn},
 		// Error in BOTH modes: flipping the derived sizing mode under a live cluster has no
 		// degraded-but-working outcome — two sizing regimes would fight over the same drives. The two
 		// switches the operator can actually carry over are allowlisted in the validator itself.

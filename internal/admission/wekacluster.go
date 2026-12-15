@@ -35,7 +35,9 @@ func RegisterWekaClusterWebhookWithManager(mgr ctrl.Manager) error {
 
 func (v *WekaClusterCustomValidator) ValidateCreate(ctx context.Context, cluster *wekav1alpha1.WekaCluster) (admission.Warnings, error) {
 	warns, errs := v.run(ctx, cluster)
-	return warns, errs.ToAggregate()
+	// Update validators that handle a nil oldObj also run on create.
+	createWarns, createErrs := evaluateUpdate(ctx, v.Client, nil, cluster, validation.WekaClusterUpdate, wekaClusterUpdateDefaults, config.Config.AdmissionPolicies)
+	return append(warns, createWarns...), append(errs, createErrs...).ToAggregate()
 }
 
 // ValidateUpdate short-circuits on unchanged spec. Load-bearing: without

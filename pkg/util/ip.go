@@ -1,9 +1,11 @@
 package util
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -47,7 +49,7 @@ func intToIP(i *big.Int, isIPv4 bool) net.IP {
 }
 
 // expandSingleIPRange expands a single IP range from start to end
-func expandSingleIPRange(start, end net.IP) ([]string, error) {
+func expandSingleIPRange(start, end net.IP) []string {
 	isIPv4 := start.To4() != nil
 	if isIPv4 {
 		start = start.To4()
@@ -60,81 +62,127 @@ func expandSingleIPRange(start, end net.IP) ([]string, error) {
 	startInt := ipToInt(start)
 	endInt := ipToInt(end)
 
-	if startInt.Cmp(endInt) > 0 {
-		return nil, errors.Errorf("start IP %s is greater than end IP %s", start, end)
-	}
-
 	var ips []string
 	for i := new(big.Int).Set(startInt); i.Cmp(endInt) <= 0; i.Add(i, big.NewInt(1)) {
 		ip := intToIP(new(big.Int).Set(i), isIPv4)
 		ips = append(ips, ip.String())
 	}
 
-	return ips, nil
+	return ips
 }
 
-// ExpandIpRanges expands IP range strings into individual IP addresses.
+// ParseIpRange parses one IP range entry and returns its bounds in 16-byte form.
 // Supports multiple formats:
 //   - Single IP: "10.200.1.200"
 //   - Full range: "10.200.1.200-10.200.1.203"
 //   - Short form (IPv4 only): "10.200.1.200-203"
 //   - IPv6 ranges: "2001:db8::1-2001:db8::4"
 //
-// Uses net.ParseIP for robust validation and supports both IPv4 and IPv6.
+// A reversed range is an error.
+func ParseIpRange(s string) (start, end net.IP, err error) {
+	s = strings.TrimSpace(s)
+
+	startStr, endStr, isRange := strings.Cut(s, "-")
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+	if !isRange {
+		if net.ParseIP(startStr) == nil {
+			return nil, nil, errors.Errorf("invalid IP address: %s", startStr)
+		}
+		endStr = startStr
+	}
+
+	startIP := net.ParseIP(startStr)
+	if startIP == nil {
+		return nil, nil, errors.Errorf("invalid IP range %q", s)
+	}
+
+	// The end might be a full IP or just the last octet.
+	endIP := net.ParseIP(endStr)
+	if endIP == nil && startIP.To4() != nil && !strings.Contains(endStr, ":") {
+		startParts := strings.Split(startStr, ".")
+		if len(startParts) == 4 {
+			endIP = net.ParseIP(fmt.Sprintf("%s.%s.%s.%s", startParts[0], startParts[1], startParts[2], endStr))
+		}
+	}
+	if endIP == nil {
+		return nil, nil, errors.Errorf("invalid IP range %q", s)
+	}
+
+	if (startIP.To4() == nil) != (endIP.To4() == nil) {
+		return nil, nil, errors.Errorf("IP range %s mixes IPv4 and IPv6", s)
+	}
+	start, end = startIP.To16(), endIP.To16()
+	if bytes.Compare(start, end) > 0 {
+		return nil, nil, errors.Errorf("start IP %s is greater than end IP %s", startIP, endIP)
+	}
+	return start, end, nil
+}
+
+// ParseSmbIpRanges parses one SMB-W ipRanges entry: a comma-separated list of ParseIpRange forms and
+// CIDRs, as weka's --smb-ips-range accepts. Like weka (6.1.1), an IPv4 CIDR of /30 or wider excludes its
+// network and broadcast addresses, and an IPv6 CIDR of /126 or wider (IPv4-mapped included) excludes its
+// first address. Overlapping pieces are an error: weka does not dedupe them.
+func ParseSmbIpRanges(s string) ([][2]net.IP, error) {
+	pieces := strings.Split(s, ",")
+	var out [][2]net.IP
+	for _, p := range pieces {
+		parse := ParseIpRange
+		if strings.Contains(p, "/") {
+			parse = parseCidr
+		}
+		start, end, err := parse(p)
+		if err != nil {
+			return nil, err
+		}
+		for j, b := range out {
+			if IpRangesOverlap(start, end, b[0], b[1]) {
+				return nil, errors.Errorf("%q overlaps %q", p, pieces[j])
+			}
+		}
+		out = append(out, [2]net.IP{start, end})
+	}
+	return out, nil
+}
+
+func parseCidr(s string) (start, end net.IP, err error) {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		return nil, nil, err
+	}
+	start = n.IP
+	end = slices.Clone(n.IP)
+	for i := range end {
+		end[i] |= ^n.Mask[i]
+	}
+	switch ones, bits := n.Mask.Size(); {
+	case bits == 32 && bits-ones >= 2:
+		start[3]++
+		end[3]--
+	case bits == 128 && bits-ones >= 2:
+		start[15]++
+	}
+	return start.To16(), end.To16(), nil
+}
+
+// IpRangesOverlap reports whether two inclusive ranges from ParseIpRange share an address.
+// Ranges of different IP families never overlap.
+func IpRangesOverlap(aStart, aEnd, bStart, bEnd net.IP) bool {
+	if (aStart.To4() == nil) != (bStart.To4() == nil) {
+		return false
+	}
+	return bytes.Compare(aStart, bEnd) <= 0 && bytes.Compare(bStart, aEnd) <= 0
+}
+
+// ExpandIpRanges expands IP range strings (see ParseIpRange for the formats) into individual IP addresses.
 func ExpandIpRanges(ipRanges []string) ([]string, error) {
 	var result []string
 	for _, ipRange := range ipRanges {
-		ipRange = strings.TrimSpace(ipRange)
-
-		// Check if it's a range (contains '-')
-		if strings.Contains(ipRange, "-") {
-			parts := strings.SplitN(ipRange, "-", 2)
-			if len(parts) != 2 {
-				return nil, errors.Errorf("invalid IP range format: %s", ipRange)
-			}
-
-			startStr := strings.TrimSpace(parts[0])
-			endStr := strings.TrimSpace(parts[1])
-
-			// Parse start IP
-			startIP := net.ParseIP(startStr)
-			if startIP == nil {
-				return nil, errors.Errorf("invalid start IP: %s", startStr)
-			}
-
-			// Parse end IP - might be a full IP or just the last part
-			endIP := net.ParseIP(endStr)
-			if endIP == nil {
-				// Try short form for IPv4 (e.g., "10.200.1.200-203")
-				if startIP.To4() != nil && !strings.Contains(endStr, ":") {
-					// Extract prefix from start IP
-					startParts := strings.Split(startStr, ".")
-					if len(startParts) == 4 {
-						// Assume endStr is just the last octet
-						endIPStr := fmt.Sprintf("%s.%s.%s.%s", startParts[0], startParts[1], startParts[2], endStr)
-						endIP = net.ParseIP(endIPStr)
-					}
-				}
-
-				if endIP == nil {
-					return nil, errors.Errorf("invalid end IP: %s", endStr)
-				}
-			}
-
-			// Expand the range
-			ips, err := expandSingleIPRange(startIP, endIP)
-			if err != nil {
-				return nil, errors.Wrapf(err, "failed to expand range %s", ipRange)
-			}
-			result = append(result, ips...)
-		} else {
-			// Single IP - validate it
-			ip := net.ParseIP(ipRange)
-			if ip == nil {
-				return nil, errors.Errorf("invalid IP address: %s", ipRange)
-			}
-			result = append(result, ip.String())
+		start, end, err := ParseIpRange(ipRange)
+		if err != nil {
+			return nil, err
 		}
+		result = append(result, expandSingleIPRange(start, end)...)
 	}
 	return result, nil
 }
