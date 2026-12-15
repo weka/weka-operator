@@ -219,6 +219,10 @@ func (o *PrePullImageOperation) EnsureDaemonSet(ctx context.Context) error {
 	}
 
 	ds := BuildPrePullDaemonSet(&cfg)
+	// Lets GC remove the DaemonSet if the owner is deleted before the final cleanup step runs.
+	if err := ctrl.SetControllerReference(o.payload.OwnerMeta, ds, o.scheme); err != nil {
+		return errors.Wrap(err, "failed to set owner reference on pre-pull DaemonSet")
+	}
 
 	logger.Info("Creating pre-pull DaemonSet", "name", dsName, "image", o.payload.TargetImage, "targetNodes", len(o.targetNodes))
 
