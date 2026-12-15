@@ -181,6 +181,11 @@ ocpCompatibility:
       - "worker"
       - "master"
 
+# -- Grant the maintenance (node-agent) and CSI service accounts the built-in OpenShift `privileged` SCC through RBAC,
+# for installs that cannot create SecurityContextConstraints (OLM bundles). Leave false when the chart creates its own SCCs.
+# @section -- Platform compatibility
+useBuiltinPrivilegedScc: false
+
 # -- Google Kubernetes Engine (GKE) settings. `hugepageConfiguration.enabled` automatically configures hugepages on the
 # GKE nodes, and `disableDriverSigning` disables driver signing enforcement on them
 # (WARNING: both reboot nodes forcefully!).

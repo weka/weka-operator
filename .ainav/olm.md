@@ -6,6 +6,7 @@
 | Dev publish (operator + bundle + cumulative catalog) | `scripts/olm/publish-dev.sh`, `make build-olm-dev` |
 | Make targets | `Makefile` (`bundle`, `bundle-build`, `bundle-push`, `bundle-run`, `catalog-build`, `catalog-push`, `opm`, `operator-sdk`) |
 | Helm values profile | `charts/weka-operator/values-olm.yaml` |
+| Privileged SCC RBAC (OLM replacement for chart SCCs) | `charts/weka-operator/templates/ocp_privileged_scc_rbac.yaml` |
 | Base CSV (CRD descriptions, annotations) | `config/manifests/bases/weka-operator.clusterserviceversion.yaml` |
 | Scorecard config | `config/scorecard/config.yaml` |
 | alm-examples sources | `doc/examples/` (see [examples](examples/index.md)) |

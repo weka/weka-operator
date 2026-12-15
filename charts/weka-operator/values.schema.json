@@ -32,6 +32,10 @@
         }
       }
     },
+    "useBuiltinPrivilegedScc": {
+      "type": "boolean",
+      "description": "Grant the maintenance and CSI service accounts the built-in OpenShift privileged SCC through RBAC."
+    },
     "computeMaxHugepagesMiB": {
       "type": "integer",
       "minimum": 0,
