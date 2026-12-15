@@ -63,6 +63,18 @@ func (r *wekaClusterReconcilerLoop) getReadyForClusterCreateContainers(ctx conte
 	return readyContainers
 }
 
+// formClusterMinimums returns the ready drive/compute container counts InitialContainersReady waits for.
+// An expand cluster joins an existing weka cluster and never forms one, so the form-cluster minimums do
+// not apply to it (0, 0); admission skips them for the same reason (cluster_min_containers,
+// cluster_auto_full_drives_min_nodes). Without this, an expand cluster admitted below the minimum would
+// wait on MinContainersNotReady forever.
+func formClusterMinimums(cluster *weka.WekaCluster) (drive, compute int) {
+	if cluster.IsExpand() {
+		return 0, 0
+	}
+	return config.Consts.FormClusterMinDriveContainers, config.Consts.FormClusterMinComputeContainers
+}
+
 // InitialContainersReady Logic:
 // there are 4 consts defined in config:
 //   - FormClusterMinDriveContainers   (5 by default)
@@ -86,8 +98,7 @@ func (r *wekaClusterReconcilerLoop) InitialContainersReady(ctx context.Context) 
 
 	cluster := r.cluster
 
-	minDriveContainers := config.Consts.FormClusterMinDriveContainers
-	minComputeContainers := config.Consts.FormClusterMinComputeContainers
+	minDriveContainers, minComputeContainers := formClusterMinimums(cluster)
 
 	findSameNetworkConfig := len(cluster.Spec.Network.DeviceSubnets) > 0
 	if findSameNetworkConfig {
