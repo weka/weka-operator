@@ -46,7 +46,7 @@ a header that lists its commands.
      back to its version);
    - every value shaped like `<registry host>/<path>:<tag>`, once each.
 
-   Not picked up: values without a tag (the OpenShift toolkit base URL, taint names), commented-out
+   Not picked up: values without a tag (taint names), commented-out
    examples, and images pinned by digest (see the image check).
 
    This becomes `images.txt`: the source reference and the path the image gets in the customer's

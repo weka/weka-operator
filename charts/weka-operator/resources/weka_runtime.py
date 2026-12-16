@@ -2144,6 +2144,9 @@ def get_host_info():
                 raw_data[k] = v.strip().replace('"', '')
 
     ret.os = raw_data.get("ID", "")
+    # RHCOS 9.8+ (OpenShift 4.22) reports ID=rhel; only VARIANT_ID tells it apart from plain RHEL.
+    if ret.os == "rhel" and raw_data.get("VARIANT_ID") == "coreos":
+        ret.os = OS_NAME_REDHAT_COREOS
 
     if ret.is_rhcos():
         ret.kubernetes_distro = KUBERNETES_DISTRO_OPENSHIFT
