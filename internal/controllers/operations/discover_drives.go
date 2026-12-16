@@ -57,6 +57,7 @@ type DriveNodeResults struct {
 	RawDrives          []DriveRawInfo           `json:"raw_drives"`
 	ProxyDrives        []domain.SharedDriveInfo `json:"proxy_drives,omitempty"` // Signed drives for proxy mode
 	KernelViewComplete bool                     `json:"kernel_view_complete"`   // every NVMe PCI slot is bound to the kernel "nvme" driver
+	Signed             int                      `json:"signed"`                 // drives this sign-drives run signed; Drives/ProxyDrives list every signed drive on the node
 }
 
 type DiscoverDrivesResult struct {

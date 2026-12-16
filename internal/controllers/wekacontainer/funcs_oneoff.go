@@ -665,6 +665,19 @@ func (r *containerReconcilerLoop) updateProxyModeAnnotations(ctx context.Context
 
 	logger.Info("Updated proxy mode annotations", "drives", len(mergedDrives), "newDrives", newDrivesFound, "tlcCapacityGiB", tlcDriveCapacityGiB, "qlcCapacityGiB", qlcDriveCapacityGiB)
 
+	// A drive re-signed for the proxy is gone from full-drives use; leaving it in
+	// weka.io/weka-full-drives would let a full-drives container be scheduled onto it. Only this
+	// run's proxy listing: the merged annotation can keep stale serials since full-signed again.
+	proxySerials := make([]string, 0, len(opResult.ProxyDrives))
+	for _, d := range opResult.ProxyDrives {
+		if d.Serial != "" {
+			proxySerials = append(proxySerials, d.Serial)
+		}
+	}
+	if _, err := operations.DropFullDriveSerials(node, proxySerials); err != nil {
+		return err
+	}
+
 	// Update node status and annotations
 	if err := r.Status().Update(ctx, node); err != nil {
 		return fmt.Errorf("error updating node status: %w", err)

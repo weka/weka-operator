@@ -216,7 +216,8 @@ kubectl get wekamanualoperation rotate-proxies-641 -n weka-operator-system -o js
 - **`previousImage`** — set only when this campaign patched the node, and never cleared. It's both the
   marker for "we touched this node" and your rollback target ([escape hatch #2](#escape-hatches)).
 - **`blockedSince`** / **`startedAt`** — stamped when a node first parks or starts; see
-  [Parking, not failing](#parking-not-failing).
+  [Parking, not failing](#parking-not-failing). `blockedSince` times the whole blocked span: it is
+  not reset when the block reason changes, only when the node gets past the block.
 - **`blocked`** — gate verdicts for the current node, refreshed continuously. Contains **all**
   verdicts, passing ones included (`"allowed": true`, no reason), not only the blocking ones.
 - **`err`** — a campaign-level error from `Plan`. Usually this fires before any node is picked for the

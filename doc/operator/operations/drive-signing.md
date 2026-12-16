@@ -44,7 +44,8 @@ The only cases when spec.image might be specified - is when there is specific ne
 When drives are signed they are propagated into node annotations and extended resources
 Annotation: `weka.io/weka-full-drives` (legacy format: `weka.io/weka-drives: '["233447E40E3C","233447E40CFD","233447E40E5A","19231043BD02","23164A23D27F","233447E40D0F"]'`)
 Full-drives discovery skips drives signed for ssdproxy, and entries already present in `weka.io/weka-full-drives` are never removed by re-discovery — block the drive ([Block Drives](block-drives.md)) or clear the annotation and re-sign.
-In drive-sharing (proxy) mode the result goes to `weka.io/weka-shared-drives` instead — see [Drive Sharing](drive-sharing.md).
+In drive-sharing (proxy) mode the result goes to `weka.io/weka-shared-drives` instead — see [Drive Sharing](drive-sharing.md). A shared sign also removes every drive the agent currently lists as proxy-signed from `weka.io/weka-full-drives` (and legacy `weka.io/weka-drives`) and recomputes `weka.io/drives`.
+The operation's `Signed N drives on M nodes` result counts only the drives this run signed, not every signed drive on the node.
 Extended resource example: `weka.io/drives: "6"`
 This way, multiple wekaclusters can share same nodes, as long as they use different set of drives, which they are not selecting themselves, but rather Weka Operator is selecting them based on the signed drives available on the node
 
@@ -62,7 +63,7 @@ Consequence: **hot-adding a physical drive does not trigger signing on its own.*
 
 When the operation does run on a node that already has drive annotations, it is incremental and safe for existing drives:
 
-- All serials already listed in `weka.io/weka-full-drives`, legacy `weka.io/weka-drives`, and `weka.io/weka-shared-drives` are passed to the signing container as `ExcludedSerialIds` — already-signed drives are never re-signed.
+- All serials already listed in `weka.io/weka-full-drives`, legacy `weka.io/weka-drives`, and `weka.io/weka-shared-drives` are passed to the signing container as `ExcludedSerialIds`; the agent skips those that carry a cluster GUID (in use by a cluster). A signed drive not in use can be re-signed, e.g. a free full-drives drive signed shared.
 - The result is **merged** into the existing annotation by serial (existing entries are preserved, new drives are appended), not overwritten.
 - Annotated drives that are no longer visible to the kernel are added to `weka.io/blocked-drives` (only when the discovery reports a complete kernel view). Excluded-but-present drives are still kernel-visible, so they are not affected.
 
@@ -122,6 +123,8 @@ rule with none); rules are evaluated in order and the **first match wins**.
   selecting several nodes reports no-match (`DriveTypeOverrideNoMatch`) for every node without that
   drive, so select only the drive's node (example:
   [sign-shared-drives-type-override-serial.yaml](../../examples/drive-sharing/sign-shared-drives-type-override-serial.yaml)).
+  A serial rule for a drive in the same op's `deviceSerials` is not reported as no-match: the rules
+  are checked before the sign, and the drive is typed when the sign writes it.
 - Several set ⇒ AND. Useful when one SKU ships in several capacities and only some of them are QLC.
 - A rule matching zero drives emits one `DriveTypeOverrideNoMatch` Warning event for that rule,
   aggregated across nodes. A rule that is shadowed on every drive by an earlier rule counts as

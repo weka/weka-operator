@@ -29,49 +29,10 @@ func RemoveFullDrivesFromNode(ctx context.Context, c client.Client, nodeName str
 		if err := c.Get(ctx, types.NamespacedName{Name: nodeName}, node); err != nil {
 			return err
 		}
-		if node.Annotations == nil {
-			return nil
-		}
-
-		entries, err := domain.ReadDriveAnnotations(node.Annotations[consts.AnnotationWekaFullDrives])
-		if err != nil {
+		changed, err := DropFullDriveSerials(node, serials)
+		if err != nil || !changed {
 			return err
 		}
-		remainingEntries, removedFull := domain.RemoveDriveSerials(entries, serials)
-
-		remainingLegacy, removedLegacy, err := removeLegacyDriveSerials(node, serials)
-		if err != nil {
-			return err
-		}
-
-		if !removedFull && !removedLegacy {
-			return nil
-		}
-
-		setJSON := func(key string, v any) error {
-			raw, err := json.Marshal(v)
-			if err != nil {
-				return fmt.Errorf("failed to marshal %s: %w", key, err)
-			}
-			node.Annotations[key] = string(raw)
-			return nil
-		}
-
-		// Only written when it actually changed: a legacy-only node must not gain an empty
-		// weka-full-drives annotation, whose mere presence flips the "absent" guards that treat the
-		// node as never having been signed.
-		if removedFull {
-			if err := setJSON(consts.AnnotationWekaFullDrives, remainingEntries); err != nil {
-				return err
-			}
-		}
-
-		if removedLegacy {
-			if err := setJSON(consts.AnnotationWekaDrives, remainingLegacy); err != nil {
-				return err
-			}
-		}
-
 		return c.Update(ctx, node)
 	})
 	if err != nil {
@@ -104,6 +65,56 @@ func RemoveFullDrivesFromNode(ctx context.Context, c client.Client, nodeName str
 	}
 
 	return nil
+}
+
+// DropFullDriveSerials removes serials from the node's weka.io/weka-full-drives (and legacy
+// weka.io/weka-drives) annotations in memory and, when one changed, recomputes the weka.io/drives
+// extended resource. The caller writes the node.
+func DropFullDriveSerials(node *corev1.Node, serials []string) (bool, error) {
+	if len(serials) == 0 || node.Annotations == nil {
+		return false, nil
+	}
+
+	entries, err := domain.ReadDriveAnnotations(node.Annotations[consts.AnnotationWekaFullDrives])
+	if err != nil {
+		return false, err
+	}
+	remainingEntries, removedFull := domain.RemoveDriveSerials(entries, serials)
+
+	remainingLegacy, removedLegacy, err := removeLegacyDriveSerials(node, serials)
+	if err != nil {
+		return false, err
+	}
+
+	if !removedFull && !removedLegacy {
+		return false, nil
+	}
+
+	setJSON := func(key string, v any) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("failed to marshal %s: %w", key, err)
+		}
+		node.Annotations[key] = string(raw)
+		return nil
+	}
+
+	// Only written when it actually changed: a legacy-only node must not gain an empty
+	// weka-full-drives annotation, whose mere presence flips the "absent" guards that treat the
+	// node as never having been signed.
+	if removedFull {
+		if err := setJSON(consts.AnnotationWekaFullDrives, remainingEntries); err != nil {
+			return false, err
+		}
+	}
+
+	if removedLegacy {
+		if err := setJSON(consts.AnnotationWekaDrives, remainingLegacy); err != nil {
+			return false, err
+		}
+	}
+
+	return true, setDriveCountCapacity(node)
 }
 
 // removeLegacyDriveSerials drops serials from the node's legacy weka.io/weka-drives annotation (a
