@@ -20,7 +20,6 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/discovery"
-	util2 "github.com/weka/weka-operator/pkg/util"
 )
 
 func (r *wekaClusterReconcilerLoop) getReadyForClusterCreateContainers(ctx context.Context) *ReadyForClusterizationContainers {
@@ -64,15 +63,39 @@ func (r *wekaClusterReconcilerLoop) getReadyForClusterCreateContainers(ctx conte
 }
 
 // formClusterMinimums returns the ready drive/compute container counts InitialContainersReady waits for.
-// An expand cluster joins an existing weka cluster and never forms one, so the form-cluster minimums do
-// not apply to it (0, 0); admission skips them for the same reason (cluster_min_containers,
-// cluster_auto_full_drives_min_nodes). Without this, an expand cluster admitted below the minimum would
-// wait on MinContainersNotReady forever.
+// An expand cluster never forms a weka cluster, so the form-cluster minimums do not apply to it. Without
+// this, an expand cluster admitted below the minimum would wait on MinContainersNotReady forever.
 func formClusterMinimums(cluster *weka.WekaCluster) (drive, compute int) {
 	if cluster.IsExpand() {
 		return 0, 0
 	}
 	return config.Consts.FormClusterMinDriveContainers, config.Consts.FormClusterMinComputeContainers
+}
+
+// formClusterExpected returns the drive/compute container counts InitialContainersReady waits to see
+// ready or ignored. GetWekaContainerNumbers falls back to the form-cluster minimums when no count is set,
+// but an auto-full-drives expand cluster gets one container per eligible node, which can be fewer, so it
+// would wait on ContainersNotReady forever. For that case the expected count is what the planner created,
+// and at least one per role so the step does not pass before any container exists.
+func formClusterExpected(cluster *weka.WekaCluster, containers []*weka.WekaContainer) (drive, compute int) {
+	if cluster.IsExpand() && cluster.Spec.Dynamic.UsesAutoFullDrives() {
+		for _, c := range containers {
+			if c.GetDeletionTimestamp() != nil {
+				continue
+			}
+			switch c.Spec.Mode {
+			case weka.WekaContainerModeDrive:
+				drive++
+			case weka.WekaContainerModeCompute:
+				compute++
+			}
+		}
+		drive, compute = max(drive, 1), max(compute, 1)
+	} else {
+		nums := allocator.GetWekaContainerNumbers(cluster.Spec.Dynamic)
+		drive, compute = nums.Drive, nums.Compute
+	}
+	return min(drive, config.Consts.FormClusterMaxDriveContainers), min(compute, config.Consts.FormClusterMaxComputeContainers)
 }
 
 // InitialContainersReady Logic:
@@ -127,10 +150,7 @@ func (r *wekaClusterReconcilerLoop) InitialContainersReady(ctx context.Context) 
 	}
 
 	// check expected containers number
-	nums := allocator.GetWekaContainerNumbers(cluster.Spec.Dynamic)
-
-	expectedComputeContainersNum := util2.GetMinValue(nums.Compute, config.Consts.FormClusterMaxComputeContainers)
-	expectedDriveContainersNum := util2.GetMinValue(nums.Drive, config.Consts.FormClusterMaxDriveContainers)
+	expectedDriveContainersNum, expectedComputeContainersNum := formClusterExpected(cluster, r.containers)
 
 	if driveContainersCount+computeContainersCount+ignoredContainersCount < expectedComputeContainersNum+expectedDriveContainersNum {
 		err := fmt.Errorf("waiting for all containers to be either ready or ignored before forming the cluster, expected %d, got %d", expectedComputeContainersNum+expectedDriveContainersNum, driveContainersCount+computeContainersCount+ignoredContainersCount)
