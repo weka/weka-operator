@@ -2076,9 +2076,11 @@ async def nixos_prepare_host_kernel():
 
     await run_step(
         # in-tree modules (uio etc.) for modprobe dependency resolution; resolved to their store
-        # targets so they work without /run/current-system mounted at its host path
-        f'for e in "{modules}"/*; do b=$(basename "$e"); '
-        f'[ -e "/lib/modules/{kver}/$b" ] || ln -s "$(readlink -f "$e")" "/lib/modules/{kver}/$b"; done',
+        # targets so they work without /run/current-system mounted at its host path.
+        # `weka driver install` copies its .ko files into updates/, which hosts with out-of-tree
+        # modules (ena on AWS) already have; it is rebuilt as a writable dir of per-file links.
+        f'for e in "{modules}"/*; do b=${{e##*/}}; t="/lib/modules/{kver}/$b"; [ -e "$t" ] && continue; s=$(readlink -f "$e"); '
+        f'if [ "$b" = updates ]; then cp -rs "$s" "$t"; else ln -s "$s" "$t"; fi; done',
         "linking in-tree kernel modules into /lib/modules",
     )
 
