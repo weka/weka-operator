@@ -34,12 +34,14 @@ func (clusterMinContainers) Validate(_ context.Context, _ client.Client, obj run
 	if cluster.Spec.Dynamic == nil {
 		return nil
 	}
-	// An expand cluster joins an existing weka cluster and never forms one, so the minimum does not apply.
-	if cluster.IsExpand() {
+	config := cluster.Spec.Dynamic
+
+	// An expand cluster joins an existing weka cluster and never forms one, so the minimum does not apply
+	// when both counts are pinned. With only one pinned, the other role is still created at the form-cluster
+	// minimum, and on fewer nodes than that its extra pods stay Pending and the join waits forever.
+	if cluster.IsExpand() && config.DriveContainers > 0 && config.ComputeContainers > 0 {
 		return nil
 	}
-
-	config := cluster.Spec.Dynamic
 
 	checks := []struct {
 		field string
@@ -64,6 +66,9 @@ func (clusterMinContainers) Validate(_ context.Context, _ client.Client, obj run
 			continue
 		}
 		remedy := fmt.Sprintf("raise %s to at least %d", c.field, c.min)
+		if cluster.IsExpand() {
+			remedy = "pin both driveContainers and computeContainers (an expand cluster may then go below the minimum), or " + remedy
+		}
 		detail := fmt.Sprintf(
 			"spec.dynamicTemplate.%s (%d) is below the %d %s container(s) weka needs to form a cluster — "+
 				"the cluster would never be created, it would wait forever on MinContainersNotReady with its "+

@@ -53,6 +53,16 @@ func TestClusterMinContainers(t *testing.T) {
 			expand:     []string{"10.0.0.1:14000"},
 		},
 		{
+			// The unset role is still created at the minimum, so on fewer nodes the join would wait forever.
+			name:       "expand cluster pinning only one count below the minimum is rejected",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{DriveContainers: 3},
+			expand:     []string{"10.0.0.1:14000"},
+			wantN:      1,
+			wantSubs:   []string{"driveContainers", "pin both driveContainers and computeContainers"},
+		},
+		{
 			// Unset counts are derived elsewhere and default to these minimums, so admission must not object.
 			name:       "both unset skipped",
 			minDrive:   5,
