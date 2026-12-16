@@ -117,6 +117,20 @@ func TestClusterMinContainers(t *testing.T) {
 			dynamic:    &weka.WekaClusterTemplate{DriveContainers: 1, ComputeContainers: 1},
 		},
 		{
+			name:       "smbwContainers below the minimum is rejected",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{SmbwContainers: 2},
+			wantN:      1,
+			wantSubs:   []string{"smbwContainers", "(2)", "below the 3 SMB-W container(s)", "raise smbwContainers to at least 3"},
+		},
+		{
+			name:       "smbwContainers at the minimum is allowed",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{SmbwContainers: 3},
+		},
+		{
 			// The two roles are independent: a drive minimum of 0 must not suppress the compute violation.
 			name:       "roles are independent",
 			minDrive:   0,
