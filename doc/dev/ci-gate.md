@@ -51,10 +51,12 @@ notice). The two tests run in parallel after it:
   the weka-k8s-testing README, "Joining another context's WEKA cluster"). The clients' WEKA image
   must be a release that drivers.weka.io has drivers for.
 - Both contexts run one execution at a time across all PRs: clients-only waits until both are
-  free (`wait_for_lab.sh`), and waits again when another run takes one first (409
-  `CONTEXT_IN_USE`). A backend WekaCluster that is not usable yet (409 `BACKEND_EXECUTION_ERROR`:
-  missing, not Ready, no join IPs) is retried every 2 min too, since the next upgrade-extended on
-  `operator-mq-ci` rebuilds it; any other backend error fails at once. All of it for up to 150 min.
+  free (`wait_for_lab.sh`; a context someone blocked on the testing service for manual work
+  counts as busy, and the log says who blocked it and why), and waits again when another run
+  takes one first (409 `CONTEXT_IN_USE`). A backend WekaCluster that is not usable yet (409
+  `BACKEND_EXECUTION_ERROR`: missing, not Ready, no join IPs) is retried every 2 min too, since the
+  next upgrade-extended on `operator-mq-ci` rebuilds it; any other backend error fails at once.
+  All of it for up to 150 min.
   When this run's upgrade-extended got `operator-mq-ci`, clients-only waits for it to finish. A
   clients-only that fails after about 150 min with a not-Ready backend usually means no
   upgrade-extended rebuilt the WekaCluster on `operator-mq-ci` in that time.
