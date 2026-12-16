@@ -691,8 +691,9 @@ async def sign_device_path_for_proxy(device_path: str, options: SignOptions):
     if ec != 0:
         # Check if drive is already signed for proxy
         if "already a Weka partition" in stderr.decode():
-            logging.info(f"Drive {device_path} already signed for proxy, querying info")
-            return await get_proxy_drive_info(device_path)
+            # Not signed by this run, so not counted; the re-listing after the sign still reports it.
+            logging.info(f"Drive {device_path} already signed for proxy, skipping")
+            return None
 
         err = f"Failed to sign drive {device_path} for proxy: {stderr}"
         logging.error(err)
@@ -740,7 +741,8 @@ async def sign_device_paths_for_proxy_batch(device_paths: List[str], options: Si
     for p in paths:
         try:
             info = await sign_device_path_for_proxy(p, options)
-            infos.append(info)
+            if info:
+                infos.append(info)
         except SignException as e:
             logging.error(str(e))
     return infos
@@ -1256,7 +1258,7 @@ def is_kernel_view_complete() -> bool:
     return True
 
 
-async def discover_drives():
+async def discover_drives(signed: int = 0):
     drives = await find_weka_drives()
     raw_disks = await find_disks()
     write_results(dict(
@@ -1264,10 +1266,11 @@ async def discover_drives():
         drives=drives,
         raw_drives=[asdict(d) for d in raw_disks],
         kernel_view_complete=is_kernel_view_complete(),
+        signed=signed,
     ))
 
 
-async def discover_ssdproxy_drives():
+async def discover_ssdproxy_drives(signed: int = 0):
     drives = await list_weka_proxy_drives_with_sign_tool()
     raw_disks = await find_disks()
     write_results(dict(
@@ -1275,6 +1278,7 @@ async def discover_ssdproxy_drives():
         proxy_drives=drives,
         raw_drives=[asdict(d) for d in raw_disks],
         kernel_view_complete=is_kernel_view_complete(),
+        signed=signed,
     ))
 
 
@@ -5116,10 +5120,10 @@ async def main():
             await asyncio.sleep(3)  # a hack to give kernel a chance to update paths, as it's not instant
 
             if for_proxy:
-                await discover_ssdproxy_drives()
+                await discover_ssdproxy_drives(signed=len(signed_drives or []))
             else:
                 # Regular mode: discover drives and write annotation
-                await discover_drives()
+                await discover_drives(signed=len(signed_drives or []))
         elif instruction.get('type') and instruction['type'] == 'debug':
             # TODO: Wrap this as conditional based on payload, as might fail in some cases
             raw_disks = await find_disks()

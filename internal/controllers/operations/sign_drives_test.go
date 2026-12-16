@@ -978,6 +978,63 @@ func TestGetJsonResult_OmitsDriveTypeOverrides(t *testing.T) {
 	}
 }
 
+// TestGetJsonResult_CountsSignedNotListed: the agent re-lists every signed drive on the node after
+// signing, so the message must count what this run signed, not that list.
+func TestGetJsonResult_CountsSignedNotListed(t *testing.T) {
+	op := &SignDrivesOperation{
+		recorder: events.NewFakeRecorder(10),
+		ownerRef: &weka.WekaManualOperation{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "default"}},
+		results: DiscoverDrivesResult{Results: map[string]DriveNodeResults{
+			"node1": {Signed: 1, ProxyDrives: []domain.SharedDriveInfo{{Serial: "SN1"}, {Serial: "SN2"}, {Serial: "SN3"}}},
+		}},
+	}
+	if got := op.GetJsonResult(); !strings.Contains(got, "Signed 1 drives on 1 nodes") {
+		t.Errorf("GetJsonResult = %s, want \"Signed 1 drives on 1 nodes\"", got)
+	}
+}
+
+// TestApplyDriveTypeOverrides_SerialRuleForOpSerial_NoMatchSuppressed: this step runs before the
+// sign, so a serial rule for a drive the op is about to sign is not dead; an unrelated serial still is.
+func TestApplyDriveTypeOverrides_SerialRuleForOpSerial_NoMatchSuppressed(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		ruleSerial  string
+		ruleCapGiB  int
+		opType      string
+		wantNoMatch bool
+	}{
+		{name: "op serial", ruleSerial: "SN-NEW", wantNoMatch: false},
+		{name: "unrelated serial", ruleSerial: "SN-OTHER", wantNoMatch: true},
+		{name: "op serial with a capacity constraint", ruleSerial: "SN-NEW", ruleCapGiB: 4000, wantNoMatch: true},
+		{name: "deviceSerials ignored by a device-paths op", ruleSerial: "SN-NEW", opType: weka.SignDrivesTypeDevicePaths, wantNoMatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := newOverrideTestNode("node1", map[string]string{
+				consts.AnnotationSharedDrives: marshalSharedDrives(t, []domain.SharedDriveInfo{
+					{Serial: "SN1", Model: "M1", CapacityGiB: 4000, Type: "TLC"},
+				}),
+			})
+			c := fake.NewClientBuilder().WithScheme(newSignDrivesTestScheme(t)).WithStatusSubresource(&corev1.Node{}).WithObjects(node).Build()
+			opType := weka.SignDrivesTypeDeviceSerials
+			if tc.opType != "" {
+				opType = tc.opType
+			}
+			op := newOverrideTestOp(c, &weka.SignDrivesPayload{
+				Type:               opType,
+				DeviceSerials:      []string{"SN-NEW"},
+				Shared:             true,
+				DriveTypeOverrides: &weka.DriveTypeOverrides{Rules: []weka.DriveTypeOverrideRule{{Serial: tc.ruleSerial, CapacityGiB: tc.ruleCapGiB, Type: "QLC"}}},
+			})
+			_ = op.ApplyDriveTypeOverrides(context.Background()) //nolint:errcheck // WaitError expected; only the events matter here
+
+			gotNoMatch := slices.ContainsFunc(drainEvents(t, op), func(m string) bool { return strings.Contains(m, "DriveTypeOverrideNoMatch") })
+			if gotNoMatch != tc.wantNoMatch {
+				t.Errorf("DriveTypeOverrideNoMatch emitted = %v, want %v", gotNoMatch, tc.wantNoMatch)
+			}
+		})
+	}
+}
+
 // assertNoEventWithReason asserts no queued event carries the given reason. It filters by reason
 // rather than asserting the queue is empty, so the normal-path DriveTypeOverridesApplied event
 // does not read as a spurious warning.
