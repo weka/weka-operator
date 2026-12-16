@@ -72,50 +72,49 @@ func formClusterMinimums(cluster *weka.WekaCluster) (drive, compute int) {
 	return config.Consts.FormClusterMinDriveContainers, config.Consts.FormClusterMinComputeContainers
 }
 
-// formClusterExpected returns the drive/compute container counts InitialContainersReady waits to see
-// ready or ignored. GetWekaContainerNumbers falls back to the form-cluster minimums when no count is set,
-// but an auto-full-drives expand cluster gets one container per eligible node, which can be fewer, so it
-// would wait on ContainersNotReady forever. For that case the expected count is what the planner created,
-// and at least one per role so the step does not pass before any container exists.
-func formClusterExpected(cluster *weka.WekaCluster, containers []*weka.WekaContainer) (drive, compute int) {
-	if cluster.IsExpand() && cluster.Spec.Dynamic.UsesAutoFullDrives() {
-		for _, c := range containers {
-			if c.GetDeletionTimestamp() != nil {
-				continue
-			}
-			switch c.Spec.Mode {
-			case weka.WekaContainerModeDrive:
-				drive++
-			case weka.WekaContainerModeCompute:
-				compute++
-			}
-		}
-		drive, compute = max(drive, 1), max(compute, 1)
-	} else {
+// formClusterExpected returns how many drive and compute containers InitialContainersReady waits to see
+// ready or ignored, each role capped at its FormClusterMax*. GetWekaContainerNumbers fills an unset count
+// with the form-cluster minimum, but for an expand cluster an unset role is sized by the planner
+// (auto-full-drives, clusterCapacity) and can have fewer containers, or none when the role's node selector
+// matches no node; waiting for the minimum would hang on ContainersNotReady forever. So an expand cluster
+// waits for its pinned count, else for the containers actually created, and for at least one container in
+// total so the step cannot pass before any exist.
+func formClusterExpected(cluster *weka.WekaCluster, containers []*weka.WekaContainer) int {
+	if !cluster.IsExpand() {
 		nums := allocator.GetWekaContainerNumbers(cluster.Spec.Dynamic)
-		drive, compute = nums.Drive, nums.Compute
+		return min(nums.Drive, config.Consts.FormClusterMaxDriveContainers) +
+			min(nums.Compute, config.Consts.FormClusterMaxComputeContainers)
 	}
-	return min(drive, config.Consts.FormClusterMaxDriveContainers), min(compute, config.Consts.FormClusterMaxComputeContainers)
+
+	var drive, compute int
+	for _, c := range containers {
+		if c.GetDeletionTimestamp() != nil {
+			continue
+		}
+		switch c.Spec.Mode {
+		case weka.WekaContainerModeDrive:
+			drive++
+		case weka.WekaContainerModeCompute:
+			compute++
+		}
+	}
+	if t := cluster.Spec.Dynamic; t != nil {
+		if t.DriveContainers > 0 {
+			drive = t.DriveContainers
+		}
+		if t.ComputeContainers > 0 {
+			compute = t.ComputeContainers
+		}
+	}
+	return max(min(drive, config.Consts.FormClusterMaxDriveContainers)+
+		min(compute, config.Consts.FormClusterMaxComputeContainers), 1)
 }
 
-// InitialContainersReady Logic:
-// there are 4 consts defined in config:
-//   - FormClusterMinDriveContainers   (5 by default)
-//   - FormClusterMinComputeContainers (5 by default)
-//   - FormClusterMaxDriveContainers   (10 by default)
-//   - FormClusterMaxComputeContainers (10 by default)
-//
-// Uses getReadyForClusterCreateContainers to get the containers that are UP and ready for cluster creation
-// and containers that should be ignored (e.g. unhealthy).
-//
-// Expected containers number is derived from the template:
-//   - expectedComputeContainersNum = min(template.ComputeContainers, FormClusterMaxComputeContainers)
-//   - expectedDriveContainersNum = min(template.DriveContainers, FormClusterMaxDriveContainers)
-//
-// The following checks are performed:
-//   - number of "ready" drive containers < FormClusterMinDriveContainers --> error
-//   - number of "ready" compute containers < FormClusterMinComputeContainers --> error
-//   - number of "ready" containers + number of "ignored" containers < expectedComputeContainersNum + expectedDriveContainersNum --> error
+// InitialContainersReady waits until the cluster's containers can form (or, for an expand cluster, join)
+// a weka cluster. Containers that are up count as ready; unhealthy ones, and with deviceSubnets those
+// without devices in them, count as ignored. It waits while:
+//   - fewer drive or compute containers are ready than formClusterMinimums requires, or
+//   - ready plus ignored containers are fewer than formClusterExpected.
 func (r *wekaClusterReconcilerLoop) InitialContainersReady(ctx context.Context) error {
 	logger := instrumentation.CurrentSpanLogger(ctx)
 
@@ -150,10 +149,10 @@ func (r *wekaClusterReconcilerLoop) InitialContainersReady(ctx context.Context) 
 	}
 
 	// check expected containers number
-	expectedDriveContainersNum, expectedComputeContainersNum := formClusterExpected(cluster, r.containers)
+	expectedContainersNum := formClusterExpected(cluster, r.containers)
 
-	if driveContainersCount+computeContainersCount+ignoredContainersCount < expectedComputeContainersNum+expectedDriveContainersNum {
-		err := fmt.Errorf("waiting for all containers to be either ready or ignored before forming the cluster, expected %d, got %d", expectedComputeContainersNum+expectedDriveContainersNum, driveContainersCount+computeContainersCount+ignoredContainersCount)
+	if driveContainersCount+computeContainersCount+ignoredContainersCount < expectedContainersNum {
+		err := fmt.Errorf("waiting for all containers to be either ready or ignored before forming the cluster, expected %d, got %d", expectedContainersNum, driveContainersCount+computeContainersCount+ignoredContainersCount)
 		r.RecordEvent("", "ContainersNotReady", consts.ActionFormCluster, err.Error()) //nolint:errcheck // error is intentionally ignored
 		return lifecycle.NewWaitErrorWithDuration(err, time.Second*15)
 	}

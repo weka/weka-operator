@@ -53,68 +53,68 @@ func TestFormClusterExpected(t *testing.T) {
 		}
 		return out
 	}
+	containers := func(drive, compute int) []*weka.WekaContainer {
+		return append(newContainers(weka.WekaContainerModeDrive, drive), newContainers(weka.WekaContainerModeCompute, compute)...)
+	}
 	deleting := &weka.WekaContainer{
 		ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{}},
 		Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive},
 	}
-	threePerRole := append(newContainers(weka.WekaContainerModeDrive, 3), newContainers(weka.WekaContainerModeCompute, 3)...)
+	expandWith := func(tmpl *weka.WekaClusterTemplate) *weka.WekaCluster {
+		return &weka.WekaCluster{Spec: weka.WekaClusterSpec{ExpandEndpoints: expand, Dynamic: tmpl}}
+	}
 
 	tests := []struct {
-		name        string
-		cluster     *weka.WekaCluster
-		containers  []*weka.WekaContainer
-		wantDrive   int
-		wantCompute int
+		name       string
+		cluster    *weka.WekaCluster
+		containers []*weka.WekaContainer
+		want       int
 	}{
 		{
-			name:        "new auto-full-drives cluster waits for the form-cluster minimums",
-			cluster:     &weka.WekaCluster{},
-			containers:  threePerRole,
-			wantDrive:   config.Consts.FormClusterMinDriveContainers,
-			wantCompute: config.Consts.FormClusterMinComputeContainers,
+			name:       "new auto-full-drives cluster waits for the form-cluster minimums",
+			cluster:    &weka.WekaCluster{},
+			containers: containers(3, 3),
+			want:       config.Consts.FormClusterMinDriveContainers + config.Consts.FormClusterMinComputeContainers,
 		},
 		{
-			name: "expand cluster with pinned counts waits for them",
-			cluster: &weka.WekaCluster{Spec: weka.WekaClusterSpec{
-				ExpandEndpoints: expand,
-				Dynamic:         &weka.WekaClusterTemplate{DriveContainers: 3, ComputeContainers: 3},
-			}},
-			wantDrive:   3,
-			wantCompute: 3,
+			name:    "expand cluster with both counts pinned waits for them",
+			cluster: expandWith(&weka.WekaClusterTemplate{DriveContainers: 3, ComputeContainers: 3}),
+			want:    6,
 		},
 		{
-			name: "auto-full-drives expand cluster on 3 nodes waits for its 3+3 containers",
-			cluster: &weka.WekaCluster{Spec: weka.WekaClusterSpec{
-				ExpandEndpoints: expand,
-				Dynamic:         &weka.WekaClusterTemplate{},
-			}},
-			containers:  append(threePerRole, deleting),
-			wantDrive:   3,
-			wantCompute: 3,
+			name:       "auto-full-drives expand cluster on 3 nodes waits for its 3+3 containers",
+			cluster:    expandWith(&weka.WekaClusterTemplate{}),
+			containers: append(containers(3, 3), deleting),
+			want:       6,
 		},
 		{
-			name: "auto-full-drives expand cluster with no containers yet waits for one per role",
-			cluster: &weka.WekaCluster{Spec: weka.WekaClusterSpec{
-				ExpandEndpoints: expand,
-			}},
-			wantDrive:   1,
-			wantCompute: 1,
+			name:       "expand cluster whose compute selector matches no node waits only for its drives",
+			cluster:    expandWith(nil),
+			containers: containers(3, 0),
+			want:       3,
 		},
 		{
-			name: "auto-full-drives expand cluster is capped at the form-cluster maximums",
-			cluster: &weka.WekaCluster{Spec: weka.WekaClusterSpec{
-				ExpandEndpoints: expand,
-			}},
-			containers:  append(newContainers(weka.WekaContainerModeDrive, 12), newContainers(weka.WekaContainerModeCompute, 12)...),
-			wantDrive:   config.Consts.FormClusterMaxDriveContainers,
-			wantCompute: config.Consts.FormClusterMaxComputeContainers,
+			name:       "expand cluster waits for the created containers of an unset role",
+			cluster:    expandWith(&weka.WekaClusterTemplate{ComputeContainers: 4}),
+			containers: containers(2, 4),
+			want:       6,
+		},
+		{
+			name:    "expand cluster with no containers yet waits for at least one",
+			cluster: expandWith(nil),
+			want:    1,
+		},
+		{
+			name:       "expand cluster is capped at the form-cluster maximums",
+			cluster:    expandWith(nil),
+			containers: containers(12, 12),
+			want:       config.Consts.FormClusterMaxDriveContainers + config.Consts.FormClusterMaxComputeContainers,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			drive, compute := formClusterExpected(tt.cluster, tt.containers)
-			if drive != tt.wantDrive || compute != tt.wantCompute {
-				t.Errorf("formClusterExpected() = (%d, %d), want (%d, %d)", drive, compute, tt.wantDrive, tt.wantCompute)
+			if got := formClusterExpected(tt.cluster, tt.containers); got != tt.want {
+				t.Errorf("formClusterExpected() = %d, want %d", got, tt.want)
 			}
 		})
 	}
