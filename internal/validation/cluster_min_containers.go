@@ -16,11 +16,19 @@ import (
 // to form a cluster at all (FormClusterMinDrive/ComputeContainers — 5 by default, 3 with
 // ALLOW_SINGLE_PARITY). Below it FormCluster refuses to proceed and the cluster loops on
 // MinContainersNotReady forever with its containers healthy but idle — a plan the planner happily
-// accepts, e.g. clusterCapacity alongside a single pinned count of 3.
+// accepts, e.g. clusterCapacity alongside a single pinned count of 3. smbwContainers is held to
+// FormSmbwClusterMinContainerCount the same way; 0 is how SMB-W is left out or torn down.
 //
 // Only explicit pins are checked, which is why auto-full-drives never reaches the body: both counts are
 // 0 there by definition, so the "unset" skip fires first.
 type clusterMinContainers struct{}
+
+const (
+	formClusterConsequence = "weka needs to form a cluster — the cluster would never be created, it would wait " +
+		"forever on MinContainersNotReady with its containers running but idle"
+	formSmbwClusterConsequence = "weka needs to form an SMB-W cluster — the SMB-W cluster would never be " +
+		"created, the operator would wait forever for more ready SMB-W containers"
+)
 
 func (clusterMinContainers) ID() string {
 	return "cluster_min_containers"
@@ -42,10 +50,12 @@ func (clusterMinContainers) Validate(_ context.Context, _ client.Client, obj run
 		count int
 		min   int
 		// role is the wording used in the remedy, and differs from field for readability.
-		role string
+		role        string
+		consequence string
 	}{
-		{"driveContainers", config.DriveContainers, globalconfig.Consts.FormClusterMinDriveContainers, "drive"},
-		{"computeContainers", config.ComputeContainers, globalconfig.Consts.FormClusterMinComputeContainers, "compute"},
+		{"driveContainers", config.DriveContainers, globalconfig.Consts.FormClusterMinDriveContainers, "drive", formClusterConsequence},
+		{"computeContainers", config.ComputeContainers, globalconfig.Consts.FormClusterMinComputeContainers, "compute", formClusterConsequence},
+		{"smbwContainers", config.SmbwContainers, globalconfig.Consts.FormSmbwClusterMinContainerCount, "SMB-W", formSmbwClusterConsequence},
 	}
 
 	var out field.ErrorList
@@ -61,10 +71,8 @@ func (clusterMinContainers) Validate(_ context.Context, _ client.Client, obj run
 		}
 		remedy := fmt.Sprintf("raise %s to at least %d", c.field, c.min)
 		detail := fmt.Sprintf(
-			"spec.dynamicTemplate.%s (%d) is below the %d %s container(s) weka needs to form a cluster — "+
-				"the cluster would never be created, it would wait forever on MinContainersNotReady with its "+
-				"containers running but idle. %s.",
-			c.field, c.count, c.min, c.role, remedy,
+			"spec.dynamicTemplate.%s (%d) is below the %d %s container(s) %s. %s.",
+			c.field, c.count, c.min, c.role, c.consequence, remedy,
 		)
 		out = append(out, field.Invalid(field.NewPath("spec", "dynamicTemplate", c.field), c.count, detail))
 	}

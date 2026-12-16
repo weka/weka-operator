@@ -902,6 +902,7 @@ admissionPolicies:
   #   # Error in both modes: below the minimum, FormCluster refuses to proceed and the cluster loops on
   #   # MinContainersNotReady forever with its containers healthy but idle. Only explicit pins are
   #   # checked (auto-full-drives leaves both counts at 0 — see cluster_auto_full_drives_min_nodes).
+  #   # smbwContainers of 1-2 is rejected too: SMB-W needs 3 containers to form; 0 means no SMB-W.
   #   cluster_min_containers:               default  # strict: error  | relaxed: error
   #
   #   # When driversDistService is an in-cluster Service URL, that
