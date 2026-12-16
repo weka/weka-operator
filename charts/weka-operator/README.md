@@ -63,7 +63,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| builderImages | object | `{"default":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1","nixos":{"gcc15":"quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"},"ubuntu24":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24-v1"}` | Driver builder images. `default` is the Ubuntu 22 builder, `ubuntu24` is used for Ubuntu 24 nodes, and `nixos` holds NixOS builders keyed by the gcc major of the NixOS kernel they are built for (a node's OS is reported by discovery as "nixos-gcc<major>"). |
+| builderImages | object | `{"default":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1","nixos":{"gcc15":"quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2","gcc16":"quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc16-v1"},"ubuntu24":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24-v1"}` | Driver builder images. `default` is the Ubuntu 22 builder, `ubuntu24` is used for Ubuntu 24 nodes, and `nixos` holds NixOS builders keyed by the gcc major of the NixOS kernel they are built for (a node's OS is reported by discovery as "nixos-gcc<major>"). |
 | envoyImage | string | `"docker.io/envoyproxy/envoy:v1.31-latest"` | Management proxy (envoy) image. |
 | image.repository | string | `"quay.io/weka.io/weka-operator"` | Operator image repository. |
 | image.tag | string | the chart version | Operator image tag. Override only. |

@@ -157,12 +157,13 @@ environment.systemPackages = [ config.boot.kernelPackages.kernel.dev ];
 
 The builder image is chosen by the gcc major that built the node's running kernel: discovery
 reads `/proc/version` and reports the node's os as `nixos-gcc<major>` (e.g. `nixos-gcc15`), and
-the operator looks up a builder image pinned to that same gcc major. Configure one entry per
-gcc major you need to support:
+the operator looks up a builder image pinned to that same gcc major. The chart ships one entry
+per published builder image; add an entry for a gcc major it does not cover yet, or override one:
 ```yaml
 builderImages:
   nixos:
-    gcc15: "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"
+    gcc15: "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"  # NixOS 26.05
+    gcc16: "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc16-v1"  # NixOS 26.11
 ```
 
 A node whose gcc major has no configured entry fails builder/loader pod creation with an
