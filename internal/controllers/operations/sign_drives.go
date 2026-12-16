@@ -511,6 +511,13 @@ func (o *SignDrivesOperation) applyDriveTypeOverridesToNode(ctx context.Context,
 		if strings.TrimSpace(rule.Model) != "" && !hasModelEvidence {
 			continue
 		}
+		// This step runs before the sign, so a drive this op signs is not annotated yet; the rule
+		// types it when updateProxyModeAnnotations writes the drive. A serial-only rule is unmatched
+		// only while its drive is unannotated; model/capacity constraints can't be checked until then.
+		if o.payload.Type == weka.SignDrivesTypeDeviceSerials && rule.Serial != "" && strings.TrimSpace(rule.Model) == "" &&
+			rule.CapacityGiB == 0 && slices.Contains(o.payload.DeviceSerials, rule.Serial) {
+			continue
+		}
 		outcome.unmatchedRules = append(outcome.unmatchedRules, idx)
 		logger.Warn("Drive type override rule matched no drive", "node", nodeName, "ruleIndex", idx, "model", rule.Model, "capacityGiB", rule.CapacityGiB, "serial", rule.Serial, "type", rule.Type)
 	}
@@ -730,7 +737,7 @@ func (o *SignDrivesOperation) GetJsonResult() string {
 
 	drivesByNode := map[string]int{}
 	for nodeName, nodeResults := range o.results.Results {
-		drivesCount := len(nodeResults.Drives) + len(nodeResults.ProxyDrives)
+		drivesCount := nodeResults.Signed
 		total += drivesCount
 		if drivesCount > 0 {
 			drivesByNode[nodeName] = drivesCount
@@ -745,7 +752,7 @@ func (o *SignDrivesOperation) GetJsonResult() string {
 	ret := map[string]interface{}{}
 	if len(drivesByNode) > 0 {
 		ret["results"] = drivesByNode
-		ret["message"] = fmt.Sprintf("Signed %d drives on %d nodes", total, len(o.results.Results))
+		ret["message"] = fmt.Sprintf("Signed %d drives on %d nodes", total, len(drivesByNode))
 	} else {
 		ret["message"] = "No new drives signed"
 	}
