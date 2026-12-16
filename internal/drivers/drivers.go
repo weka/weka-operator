@@ -31,6 +31,7 @@ var (
 //	"Ubuntu 24.04.3 LTS"                  -> "ubuntu-24"
 //	"RHEL 9.4"                            -> "rhel09"
 //	"Red Hat Enterprise Linux 9.7 (Plow)" -> "rhel09"
+//	"Red Hat Enterprise Linux CoreOS 9.8.20261123-0 (Plow)" -> "rhcos-9-8"
 //	"Rocky Linux 8.10"                    -> "rocky08"
 //	"NixOS 26.05 (Yarara)"                -> "nixos-26-05"
 func NormalizeOSImageName(input string) string {
@@ -47,6 +48,14 @@ func NormalizeOSImageName(input string) string {
 		}
 
 		return fmt.Sprintf("ubuntu-%s-%s", major, minor)
+	}
+
+	// RHCOS is checked before RHEL: its osImage also starts with "Red Hat Enterprise Linux".
+	if v := RhcosVersion(s); v != "" {
+		if major, rest, ok := strings.Cut(v, "."); ok {
+			minor, _, _ := strings.Cut(rest, ".")
+			return fmt.Sprintf("rhcos-%s-%s", major, minor)
+		}
 	}
 
 	// RHEL
