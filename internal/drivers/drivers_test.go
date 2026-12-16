@@ -55,6 +55,8 @@ func TestNormalizeOSImageName(t *testing.T) {
 		{"RHEL 9.4", "RHEL 9.4", "rhel09"},
 		{"Red Hat Enterprise Linux 9.7 (Plow)", "Red Hat Enterprise Linux 9.7 (Plow)", "rhel09"},
 		{"Red Hat Enterprise Linux 8.10", "Red Hat Enterprise Linux 8.10", "rhel08"},
+		{"RHCOS 9.8 (OCP 4.22)", "Red Hat Enterprise Linux CoreOS 9.8.20261123-0 (Plow)", "rhcos-9-8"},
+		{"RHCOS 418 (OCP 4.18)", "Red Hat Enterprise Linux CoreOS 418.94.202605042017-0 (Plow)", "rhcos-418-94"},
 		{"Rocky Linux 8.10", "Rocky Linux 8.10", "rocky08"},
 		{"NixOS 26.05 (Yarara)", "NixOS 26.05 (Yarara)", "nixos-26-05"},
 		{"empty string", "", "unknown-os"},
