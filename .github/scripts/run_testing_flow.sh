@@ -5,13 +5,20 @@
 #             another VM cluster is being requested (409 VM_REQUEST_PENDING: one at a time), posts
 #             again every 2 min for up to $VM_WAIT_MINUTES (default 45, 0 = no retry).
 #   wait    - poll $EXECUTION_ID every 60 s until it succeeds; fails on any other final status,
-#             after 5 consecutive unreadable polls, or after 200 minutes (the VM claim, up to 20 min
-#             when the pool is busy, and the cluster bring-up are part of the execution, on top of
-#             the test's 2 h).
+#             after 5 consecutive unreadable polls, or after 200 minutes (on kubeContext "vm" the VM
+#             claim, up to 20 min when the pool is busy, and the cluster bring-up are part of the
+#             execution, on top of the test's 2 h).
 #   stop    - best-effort stop of $EXECUTION_ID, or, when it is empty (create's reply was lost or the
 #             job was cancelled first), of every running/pending execution whose comment carries
 #             [$CI_RUN_TAG] in flow $TEST_NAME; never fails.
-# Env: WEKA_TESTING_SERVICE_URL, BODY, VM_WAIT_MINUTES, EXECUTION_ID, CI_RUN_TAG, TEST_NAME (default drive-sharing-regression).
+#   vm-request - claim a cluster of $VM_COUNT backend VMs, outside any execution, for $VM_TTL_HOURS
+#             (Port frees them then, whatever happens to this job). Prints the cluster's name, or the
+#             service's reply on failure (e.g. 409 VM_REQUEST_PENDING; HTTP 000 when the reply was
+#             lost, and the claim may exist all the same).
+#   vm-release - best-effort release of $VM_CLUSTER, a pending claim included; never fails. Nobody
+#             else frees a ready cluster claimed by vm-request before its TTL.
+# Env: WEKA_TESTING_SERVICE_URL, BODY, VM_WAIT_MINUTES, EXECUTION_ID, CI_RUN_TAG, TEST_NAME (default
+#      drive-sharing-regression), VM_COUNT, VM_TTL_HOURS, VM_CLUSTER.
 set -euo pipefail
 
 create() {
@@ -102,9 +109,44 @@ stop() {
   done
 }
 
+vm_request() {
+  local resp code name rc=0
+  resp=$(curl --max-time 30 -sS -w "\n%{http_code}" -X POST "$WEKA_TESTING_SERVICE_URL/api/vm-clusters" \
+    -H "Content-Type: application/json" -d "{\"count\": $VM_COUNT, \"ttl_hours\": $VM_TTL_HOURS}") || rc=$?
+  code=$(tail -n1 <<< "$resp")
+  resp=$(sed '$d' <<< "$resp")
+  (( rc == 0 )) || code=000  # a reply cut off after its headers still has a status code
+  name=$(jq -r '.name // empty' <<< "$resp" 2>/dev/null || true)
+  if [[ "$code" != 2?? || -z "$name" ]]; then
+    echo "::error::testing service POST /api/vm-clusters returned HTTP $code. Response: $resp"
+    exit 1
+  fi
+  echo "$name"
+}
+
+vm_release() {
+  if [[ -z "${VM_CLUSTER:-}" ]]; then echo "no VM cluster to release"; return 0; fi
+  local code i
+  # 409 VM_CLUSTER_IN_USE while a just-stopped execution winds down. Bounded: on cancel, GitHub's
+  # short cleanup window must still fit the Slack report after this.
+  for ((i=0; i<9; i++)); do
+    code=$(curl --max-time 20 --retry 2 --retry-delay 5 -sS -o /dev/null -w '%{http_code}' -X POST \
+      "$WEKA_TESTING_SERVICE_URL/api/vm-clusters/$VM_CLUSTER/release" || true)
+    [[ "$code" == 409 ]] || break
+    sleep 10
+  done
+  if [[ "$code" == 2?? ]]; then
+    echo "released VM cluster $VM_CLUSTER"
+  else
+    echo "::warning::could not release VM cluster $VM_CLUSTER (HTTP ${code:-none}): Port frees it when its TTL runs out"
+  fi
+}
+
 case "${1:-}" in
   create) create ;;
   wait) wait_for ;;
   stop) stop ;;
-  *) echo "usage: $0 create|wait|stop" >&2; exit 2 ;;
+  vm-request) vm_request ;;
+  vm-release) vm_release ;;
+  *) echo "usage: $0 create|wait|stop|vm-request|vm-release" >&2; exit 2 ;;
 esac

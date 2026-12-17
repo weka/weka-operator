@@ -36,10 +36,13 @@ published for the commit (job `publish_operator`, read back from its `Operator v
 notice). The two tests run in parallel after it:
 
 - **upgrade-extended** runs on the shared lab cluster `operator-mq-ci` when it is free, with 5
-  drives per drive container (`num-drives`; the flow's default is 6). When
-  another run holds it (409 `CONTEXT_IN_USE`), it runs with `kubeContext: "vm"` instead: the
-  testing service claims 8 Scalar backend VMs through Port for the execution and releases them when
-  it ends, whatever the outcome. On VMs the cluster is sized for them (2 NVMe and about 56 GiB of
+  drives per drive container (`num-drives`; the flow's default is 6). While
+  another run holds it (409 `CONTEXT_IN_USE`), the job requests a cluster of 8 Scalar backend VMs
+  from the testing service (`POST /api/vm-clusters`, claimed through Port) and keeps trying
+  `operator-mq-ci` every minute: the test runs on whichever is had first, on the VM cluster's own
+  kube context, and a VM request still pending when the lab wins is released. The job releases its
+  VM cluster at the end, whatever the outcome; should that never happen (a dead runner), Port frees
+  it when its 5 h claim TTL runs out. On VMs the cluster is sized for them (2 NVMe and about 56 GiB of
   pod memory each): 2 drives per container, 1-core drive and compute containers, 10000 MiB compute
   hugepages, and `weka-dir-on-root-disk` because the VMs' data disk is small; drivers come from
   drivers.weka.io. The Slack thread says which one it started on.
@@ -50,6 +53,11 @@ notice). The two tests run in parallel after it:
   `Ready`, and holds `operator-mq-ci` while clients-only runs, so no upgrade starts under it (see
   the weka-k8s-testing README, "Joining another context's WEKA cluster"). The clients' WEKA image
   must be a release that drivers.weka.io has drivers for.
+- Both jobs start together, so clients-only first waits until this run's upgrade-extended has
+  picked its cluster: otherwise it could take a free `operator-mq-ci` first and push
+  upgrade-extended to VMs. The wait is its own job (`upgrade_extended_placed`) on a GitHub-hosted
+  runner, so it never holds a `scalar-runners` runner the upgrade is queued for. It gives up the
+  ordering, without failing, after 100 min or when it cannot read the run's jobs.
 - Both contexts run one execution at a time across all PRs: clients-only waits until both are
   free (`wait_for_lab.sh`; a context someone blocked on the testing service for manual work
   counts as busy, and the log says who blocked it and why), and waits again when another run
@@ -60,11 +68,13 @@ notice). The two tests run in parallel after it:
   When this run's upgrade-extended got `operator-mq-ci`, clients-only waits for it to finish. A
   clients-only that fails after about 150 min with a not-Ready backend usually means no
   upgrade-extended rebuilt the WekaCluster on `operator-mq-ci` in that time.
-- The testing service requests one VM cluster at a time: while another is still being requested,
-  a VM execution gets 409 `VM_REQUEST_PENDING`. upgrade-extended then tries `operator-mq-ci` and
-  VMs again every 2 min, for up to 60 min (`UPGRADE_WAIT_MINUTES`). A busy VM pool is retried for
-  up to 20 min inside the VM execution (step `AcquireVMCluster`). The jobs wait up to 200 min for
-  each execution, and their limit is 5 h.
+- The testing service requests one VM cluster at a time (409 `VM_REQUEST_PENDING` while another
+  is still being requested), and retries a busy VM pool for up to 20 min before the request fails.
+  upgrade-extended then requests again, still trying `operator-mq-ci` every minute, for up to
+  90 min in all (`UPGRADE_WAIT_MINUTES`). A VM request whose reply was lost is not filed again: it
+  may have claimed VMs under a name the job never got (left to the claim's TTL), so the job then
+  waits for `operator-mq-ci` only. The jobs wait up to 200 min for each execution; the job
+  limit is 5 h 20 min for upgrade-extended and 5 h for clients-only.
 - If a job fails or is cancelled, it stops its still-running executions; when the reply to a create
   request was lost, it finds them by the tag `[upg-<run id>-<attempt>]` or `[co-<run id>-<attempt>]` in
   their comment.

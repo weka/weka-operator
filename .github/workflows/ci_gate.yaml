@@ -380,13 +380,16 @@ jobs:
     if: |
       needs.gate.result == 'success' &&
       needs.gate.outputs.skip_test != 'true'
-    timeout-minutes: 300
+    timeout-minutes: 320
     env:
       WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
       # Tags the execution's comment, so the stop step finds it when create's reply was lost.
       CI_RUN_TAG: upg-${{ github.run_id }}-${{ github.run_attempt }}
       TEST_NAME: upgrade-extended
-      UPGRADE_WAIT_MINUTES: 60
+      UPGRADE_WAIT_MINUTES: 90
+      VM_COUNT: 8
+      # Port frees the VMs then, should the release step never run: claim, bring-up and the 2 h test.
+      VM_TTL_HOURS: 5
       OPERATOR_VERSION: ${{ needs.publish_operator.outputs.operator_version }}
       OPERATOR_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_image_repo }}
       OPERATOR_HELM_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_helm_image_repo }}
@@ -402,10 +405,13 @@ jobs:
           sparse-checkout: .github
 
       - name: Create upgrade-extended execution
-        # On the shared lab cluster operator-mq-ci when it is free. When another run holds it (409
-        # CONTEXT_IN_USE), on a cluster of backend VMs the testing service claims for this
-        # execution and releases when it ends. Sized for VMs: 2 NVMe and ~56 GiB of pod memory
-        # each, and the WEKA directory on the root disk because the VMs' data disk is small.
+        # On the shared lab cluster operator-mq-ci when it is free. While another run holds it (409
+        # CONTEXT_IN_USE), a cluster of backend VMs is requested, and the lab is still tried every
+        # minute: whichever is had first runs the test, and a pending VM request is released if the
+        # lab wins. A busy pool fails the request after 20 min, and it is filed again; one VM
+        # request at a time across all runs (409 VM_REQUEST_PENDING). All of it for at most
+        # UPGRADE_WAIT_MINUTES. Sized for VMs: 2 NVMe and ~56 GiB of pod memory each, and the WEKA
+        # directory on the root disk because the VMs' data disk is small.
         id: create_execution
         run: |
           BODY=$(jq -n \
@@ -434,24 +440,60 @@ jobs:
           # 5 drives per drive container, below the flow's default of 6.
           LAB_BODY=$(jq '.config += {"node-selector": {"weka.io/dedicated": "upgrade-extended"}, "local-builder": true,
             "num-drives": 5}' <<< "$BODY")
-          VM_BODY=$(jq '.kubeContext = "vm" | .config += {"vm-count": 8, "num-drives": 2, "drive-cores": 1,
-            "compute-cores": 1, "compute-hugepages": 10000, "weka-dir-on-root-disk": true}' <<< "$BODY")
-          # When the lab is in use and another VM cluster is being requested (one at a time), both
-          # are tried again every 2 min, until UPGRADE_WAIT_MINUTES.
+          VM_BODY=$(jq '.config += {"num-drives": 2, "drive-cores": 1, "compute-cores": 1,
+            "compute-hugepages": 10000, "weka-dir-on-root-disk": true}' <<< "$BODY")
+          flow=operator/.github/scripts/run_testing_flow.sh
+          # Read by the release step, which also runs after a cancel, when step outputs may be lost.
+          vm_file=$RUNNER_TEMP/vm_cluster
+          vm=""
+          vms=yes
           deadline=$((SECONDS + UPGRADE_WAIT_MINUTES * 60))
           while true; do
-            if out=$(BODY=$LAB_BODY operator/.github/scripts/run_testing_flow.sh create 2>&1); then
-              echo "$out"; echo "where=operator-mq-ci" >> "$GITHUB_OUTPUT"; exit 0
+            if out=$(BODY=$LAB_BODY $flow create 2>&1); then
+              echo "$out"; echo "where=operator-mq-ci" >> "$GITHUB_OUTPUT"
+              VM_CLUSTER=$vm $flow vm-release  # vm_file kept: the release step tries again
+              exit 0
             fi
             grep -q CONTEXT_IN_USE <<< "$out" || { echo "$out"; exit 1; }
-            if out=$(BODY=$VM_BODY VM_WAIT_MINUTES=0 operator/.github/scripts/run_testing_flow.sh create 2>&1); then
-              echo "$out"; echo "operator-mq-ci is in use: running on backend VMs"
-              echo "where=backend VMs" >> "$GITHUB_OUTPUT"; exit 0
+            if [[ $vms == no ]]; then
+              echo "[$(date -u '+%H:%M:%S')] operator-mq-ci in use, waiting for it"
+            elif [[ -z "$vm" ]]; then
+              if out=$($flow vm-request); then
+                vm=$out; echo "$vm" > "$vm_file"
+                echo "operator-mq-ci is in use: requested VM cluster $vm"
+              elif grep -q VM_REQUEST_PENDING <<< "$out"; then
+                echo "[$(date -u '+%H:%M:%S')] operator-mq-ci in use and another VM cluster is being requested"
+              elif grep -q 'HTTP 000' <<< "$out"; then
+                # The request may have been filed, under a name this run never got: requesting again
+                # could claim a second cluster. That one is left to its TTL.
+                echo "$out"; echo "VM request reply lost: waiting for operator-mq-ci only"
+                vms=no
+              else
+                echo "$out"; exit 1
+              fi
+            else
+              info=$(curl --fail --max-time 20 --retry 3 --retry-delay 5 -sS "$WEKA_TESTING_SERVICE_URL/api/vm-clusters/$vm") \
+                || info='{"status": "unreadable"}'
+              status=$(jq -r .status <<< "$info" 2>/dev/null || echo unreadable)
+              detail=$(jq -r '.error // .message // ""' <<< "$info" 2>/dev/null || true)
+              case "$status" in
+                ready)
+                  if out=$(BODY=$(jq --arg vm "$vm" '.kubeContext = $vm' <<< "$VM_BODY") $flow create 2>&1); then
+                    echo "$out"; echo "operator-mq-ci is in use: running on VM cluster $vm"
+                    echo "where=backend VMs" >> "$GITHUB_OUTPUT"; exit 0
+                  fi
+                  echo "$out"; exit 1 ;;
+                failed|released)
+                  echo "[$(date -u '+%H:%M:%S')] VM cluster $vm $status ($detail), requesting again"
+                  vm=""; rm -f "$vm_file" ;;
+                *) echo "[$(date -u '+%H:%M:%S')] operator-mq-ci in use, VM cluster $vm $status: $detail" ;;
+              esac
             fi
-            grep -q VM_REQUEST_PENDING <<< "$out" || { echo "$out"; exit 1; }
-            (( SECONDS + 120 <= deadline )) || { echo "::error::lab and VMs busy for ${UPGRADE_WAIT_MINUTES}m: $out"; exit 1; }
-            echo "[$(date -u '+%H:%M:%S')] operator-mq-ci in use and a VM cluster is being requested, trying again in 2 min"
-            sleep 120
+            if (( SECONDS + 60 > deadline )); then
+              echo "::error::neither operator-mq-ci nor backend VMs available for ${UPGRADE_WAIT_MINUTES}m"
+              exit 1  # the release step frees a pending VM request
+            fi
+            sleep 60
           done
 
       - name: Notify upgrade-extended started
@@ -478,6 +520,12 @@ jobs:
           EXECUTION_ID: ${{ steps.create_execution.outputs.execution_id }}
         run: operator/.github/scripts/run_testing_flow.sh stop
 
+      - name: Release VM cluster
+        # After the stop: the service refuses to release a cluster an execution still runs on, and a
+        # stopped execution takes a moment to end (vm-release retries).
+        if: always()
+        run: VM_CLUSTER=$(cat "$RUNNER_TEMP/vm_cluster" 2>/dev/null || true) operator/.github/scripts/run_testing_flow.sh vm-release
+
       - name: Report upgrade-extended result to the Slack thread
         if: always()
         # A notification is never a CI verdict, and this step still has to survive a job that
@@ -495,15 +543,51 @@ jobs:
           execution-id: ${{ steps.create_execution.outputs.execution_id }}
           service-url: ${{ vars.WEKA_TESTING_SERVICE_URL }}
 
+  upgrade_extended_placed:
+    # Holds clients-only back until this run's upgrade-extended has picked its cluster: both start
+    # together, and clients-only must not take a free operator-mq-ci first, which would push the
+    # upgrade to VMs. On a GitHub-hosted runner, so the wait never takes a scalar-runners runner
+    # the upgrade itself is queued for. Never fails: a timeout or an unreadable reply only gives up
+    # the ordering.
+    needs: [gate, publish_operator]
+    if: |
+      needs.gate.result == 'success' &&
+      needs.gate.outputs.skip_test != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env:
+      # upgrade-extended's UPGRADE_WAIT_MINUTES, plus its runner pickup.
+      PICK_WAIT_MINUTES: 100
+    steps:
+      - name: Wait for upgrade-extended to pick its cluster
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + PICK_WAIT_MINUTES * 60))
+          while (( SECONDS < deadline )); do
+            # Empty when the job is not in this attempt: then there is nothing to wait for.
+            placed=$(timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[]|select(.name=="upgrade_extended_test")|.status=="completed" or
+                any(.steps[]?; .name=="Create upgrade-extended execution" and .status=="completed")') \
+              || { echo "::warning::could not read this run's jobs: not waiting for upgrade-extended"; exit 0; }
+            [[ "$placed" == true || -z "$placed" ]] && exit 0
+            echo "[$(date -u '+%H:%M:%S')] waiting for upgrade-extended to pick its cluster"
+            sleep 30
+          done
+          echo "::warning::upgrade-extended picked no cluster in ${PICK_WAIT_MINUTES}m: not waiting for it"
+
   clients_only_test:
     # OpenShift clients join the WEKA cluster on operator-mq-ci, whichever run left it there: the
     # testing service copies its secrets and join IPs, refuses (409) when that WekaCluster is not
     # Ready, and holds operator-mq-ci while clients-only runs, so no upgrade starts under it.
     # The clients' weka-image must be a release drivers.weka.io has drivers for.
-    needs: [gate, publish_operator]
+    needs: [gate, publish_operator, upgrade_extended_placed]
+    # Not skipped when upgrade_extended_placed fails: it only orders the two jobs.
     if: |
+      !cancelled() &&
       needs.gate.result == 'success' &&
-      needs.gate.outputs.skip_test != 'true'
+      needs.gate.outputs.skip_test != 'true' &&
+      needs.publish_operator.result == 'success'
     timeout-minutes: 300
     env:
       WEKA_TESTING_SERVICE_URL: ${{ vars.WEKA_TESTING_SERVICE_URL }}
