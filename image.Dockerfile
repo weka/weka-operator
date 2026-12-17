@@ -45,6 +45,16 @@ RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-s -w" -trimpath -o /dist/weka-capacity ./cmd/weka-capacity
 
 FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:16e9e43d99e181463513cc84a514859b1abb9460f1c4d9e208da4b4e51cd5cc3 as final
+ARG VERSION=dev
+LABEL name="weka-operator" \
+      vendor="WEKA" \
+      maintainer="WEKA <kubernetes@weka.io>" \
+      version="${VERSION}" \
+      release="${VERSION}" \
+      summary="WEKA Operator for Kubernetes" \
+      description="Deploys and manages WEKA clusters, clients and CSI on Kubernetes" \
+      url="https://www.weka.io"
+COPY LICENSE /licenses/LICENSE
 COPY --from=builder /dist/weka-operator /weka-operator
 COPY --from=builder /dist/weka-capacity /weka-capacity
 ENTRYPOINT ["/weka-operator"]

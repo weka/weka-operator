@@ -37,7 +37,7 @@ echo "== building operator image $OPERATOR_IMG"
 netrc=$work/netrc
 (umask 077 && printf 'machine github.com login x-access-token password %s\n' "$GH_TOKEN_VALUE" >"$netrc")
 docker buildx build -f image.Dockerfile --target final --platform "$OLM_DEV_PLATFORMS" \
-  --secret "id=netrc,src=$netrc" -t "$OPERATOR_IMG" --push .
+  --secret "id=netrc,src=$netrc" --build-arg VERSION="$VERSION" -t "$OPERATOR_IMG" --push .
 
 echo "== building bundle $BUNDLE_IMG"
 make bundle VERSION="$VERSION" BUNDLE_VERSION="$BUNDLE_VERSION" REPO="$DEV_REPO" HELM_ARGS="--set imagePullSecret=$OLM_DEV_PULL_SECRET"
