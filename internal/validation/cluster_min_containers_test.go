@@ -34,6 +34,7 @@ func TestClusterMinContainers(t *testing.T) {
 		minDrive    int
 		minCompute  int
 		dynamic     *weka.WekaClusterTemplate
+		expand      []string
 		wantN       int
 		wantSubs    []string
 		wantNotSubs []string
@@ -43,6 +44,23 @@ func TestClusterMinContainers(t *testing.T) {
 			minDrive:   5,
 			minCompute: 5,
 			dynamic:    nil,
+		},
+		{
+			name:       "expand cluster below the minimum is allowed",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{DriveContainers: 3, ComputeContainers: 3},
+			expand:     []string{"10.0.0.1:14000"},
+		},
+		{
+			// The unset role is still created at the minimum, so on fewer nodes the join would wait forever.
+			name:       "expand cluster pinning only one count below the minimum is rejected",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{DriveContainers: 3},
+			expand:     []string{"10.0.0.1:14000"},
+			wantN:      1,
+			wantSubs:   []string{"driveContainers", "pin both driveContainers and computeContainers"},
 		},
 		{
 			// Unset counts are derived elsewhere and default to these minimums, so admission must not object.
@@ -144,7 +162,7 @@ func TestClusterMinContainers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withFormClusterMinContainers(t, tt.minDrive, tt.minCompute)
-			cluster := &weka.WekaCluster{Spec: weka.WekaClusterSpec{Dynamic: tt.dynamic}}
+			cluster := &weka.WekaCluster{Spec: weka.WekaClusterSpec{Dynamic: tt.dynamic, ExpandEndpoints: tt.expand}}
 
 			errs := v.Validate(ctx, nil, cluster)
 			if len(errs) != tt.wantN {
