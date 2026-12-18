@@ -128,6 +128,19 @@ func resolveTargetProxies(ctx context.Context, kubeService kubernetes.KubeServic
 	return targets, nil
 }
 
+// getProxy reads the ssdproxy WekaContainer name from the operator namespace, where every ssdproxy lives.
+func getProxy(ctx context.Context, c client.Client, name string) (*weka.WekaContainer, error) {
+	namespace, err := util.GetPodNamespace()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to get operator namespace")
+	}
+	proxy := &weka.WekaContainer{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, proxy); err != nil {
+		return nil, err
+	}
+	return proxy, nil
+}
+
 func ExecuteOperation(ctx context.Context, op Operation) error {
 	step := op.AsStep()
 	stepsEngine := lifecycle.StepsEngine{

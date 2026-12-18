@@ -6,9 +6,14 @@ package operations
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
+	"github.com/weka/go-steps-engine/lifecycle"
 	"github.com/weka/go-weka-observability/instrumentation"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
+	"github.com/weka/weka-operator/pkg/weka-k8s-api/util"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -127,4 +132,47 @@ func GetFeatureFlagsForContainer(
 
 	// Now should be cached - get from cache
 	return services.GetFeatureFlags(ctx, image)
+}
+
+// ClusterAdhocParams schedules the ad-hoc feature-flags container for cluster's image like the
+// cluster's own pods.
+func ClusterAdhocParams(cluster *weka.WekaCluster) *AdhocContainerParams {
+	return &AdhocContainerParams{
+		Image:           cluster.Spec.Image,
+		Labels:          cluster.GetLabels(),
+		NodeSelector:    cluster.Spec.NodeSelector,
+		ImagePullSecret: cluster.Spec.ImagePullSecret,
+		Tolerations:     util.ExpandTolerations([]corev1.Toleration{}, cluster.Spec.Tolerations, cluster.Spec.RawTolerations),
+	}
+}
+
+// ContainerAdhocParams schedules the ad-hoc feature-flags container for image on container's node.
+func ContainerAdhocParams(image string, container *weka.WekaContainer) *AdhocContainerParams {
+	return &AdhocContainerParams{
+		Image:           image,
+		NodeAffinity:    container.GetNodeAffinity(),
+		ImagePullSecret: container.Spec.ImagePullSecret,
+		Tolerations:     container.Spec.Tolerations,
+	}
+}
+
+// ImageHasSsdProxyV2 reports whether params.Image ships ssdproxy v2 (ssd_proxy_vid_label_add).
+// v1 and v2 do not mix on one node in either direction.
+func ImageHasSsdProxyV2(ctx context.Context, mgr ctrl.Manager, params *AdhocContainerParams) (bool, error) {
+	flags, err := GetFeatureFlagsForImage(ctx, mgr, params)
+	if err != nil {
+		return false, err
+	}
+	return flags.SsdProxyVidLabelAdd, nil
+}
+
+// ProxyRunsSsdProxyV2 reports whether proxy runs ssdproxy v2. Only the running image counts: a
+// spec.image patched but not yet applied says nothing about the VIDs the proxy serves.
+func ProxyRunsSsdProxyV2(ctx context.Context, mgr ctrl.Manager, proxy *weka.WekaContainer) (bool, error) {
+	image := proxy.Status.LastAppliedImage
+	if image == "" {
+		return false, lifecycle.NewWaitErrorWithDuration(
+			fmt.Errorf("ssdproxy %s has not applied an image yet", proxy.Name), 10*time.Second)
+	}
+	return ImageHasSsdProxyV2(ctx, mgr, ContainerAdhocParams(image, proxy))
 }

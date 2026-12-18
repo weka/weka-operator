@@ -19,6 +19,7 @@ const (
 	WekaManualOperationActionCleanStaleVirtualDrives WekaManualOperationAction = opCleanStaleVirtualDrives
 	WekaManualOperationActionRotateSsdProxy          WekaManualOperationAction = opRotateSsdProxy
 	WekaManualOperationActionMigrateToDriveSharing   WekaManualOperationAction = opMigrateToDriveSharing
+	WekaManualOperationActionMigrateToSsdProxyV2     WekaManualOperationAction = opMigrateToSsdProxyV2
 )
 
 // SignDrivesPayload.Type values. Must match the Enum marker on SignDrivesPayload.Type.
@@ -35,7 +36,7 @@ const (
 
 // WekaManualOperationSpec defines the desired state of WekaManualOperation
 type WekaManualOperationSpec struct {
-	// +kubebuilder:validation:Enum=sign-drives;discover-drives;force-resign-drives;block-drives;unblock-drives;ensure-nics;remote-traces-session;clean-stale-virtual-drives;rotate-ssdproxy;migrate-to-drive-sharing
+	// +kubebuilder:validation:Enum=sign-drives;discover-drives;force-resign-drives;block-drives;unblock-drives;ensure-nics;remote-traces-session;clean-stale-virtual-drives;rotate-ssdproxy;migrate-to-drive-sharing;migrate-to-ssdproxy-v2
 	Action             WekaManualOperationAction `json:"action"`
 	Payload            ManualOperatorPayload     `json:"payload"`
 	Image              *string                   `json:"image,omitempty"`
@@ -92,6 +93,7 @@ type ManualOperatorPayload struct {
 	CleanStaleVirtualDrives   *CleanStaleVirtualDrivesPayload `json:"cleanStaleVirtualDrivesPayload,omitempty"`
 	RotateSsdProxy            *RotateSsdProxyPayload          `json:"rotateSsdProxyPayload,omitempty"`
 	MigrateToDriveSharing     *MigrateToDriveSharingPayload   `json:"migrateToDriveSharingPayload,omitempty"`
+	MigrateToSsdProxyV2       *MigrateToSsdProxyV2Payload     `json:"migrateToSsdProxyV2Payload,omitempty"`
 }
 
 type PCIDevices struct {
@@ -299,6 +301,20 @@ type MigrateToDriveSharingPayload struct {
 	// SignOptions for the shared re-sign; allowEraseWekaPartitions is always forced on.
 	SignOptions        *SignOptions        `json:"signOptions,omitempty"`
 	DriveTypeOverrides *DriveTypeOverrides `json:"driveTypeOverrides,omitempty"`
+}
+
+// MigrateToSsdProxyV2Payload configures the migrate-to-ssdproxy-v2 operation, which moves the
+// drive-sharing nodes whose ssdproxy runs v1 over to v2, one node at a time, as part of an upgrade
+// to an image with ssdproxy v2. Each drive container is upgraded to its own WekaCluster's spec.image,
+// which must already have ssdproxy v2.
+type MigrateToSsdProxyV2Payload struct {
+	// NodeSelector restricts the campaign to nodes matching these labels. Empty = all nodes that
+	// have an ssdproxy.
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// Paused stops starting new nodes; an in-flight node finishes.
+	Paused bool `json:"paused,omitempty"`
+	// SignOptions for the erasing re-sign; allowEraseWekaPartitions is always forced on.
+	SignOptions *SignOptions `json:"signOptions,omitempty"`
 }
 
 // StaleVirtualDriveInfo describes a single stale virtual drive detected on a proxy.

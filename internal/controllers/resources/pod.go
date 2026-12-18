@@ -1901,6 +1901,16 @@ func ExcludeNotReadyNodes(affinity *corev1.Affinity) {
 	})
 }
 
+// RequireSsdProxyVersion keeps the pod off nodes whose ssdproxy runs the other version. Unlabelled nodes
+// match, so a node with no proxy stays eligible.
+func RequireSsdProxyVersion(affinity *corev1.Affinity, v2 bool) {
+	requireOnEveryTerm(affinity, corev1.NodeSelectorRequirement{
+		Key:      domain.WekaLabelSsdProxyVersion,
+		Operator: corev1.NodeSelectorOpNotIn,
+		Values:   []string{domain.SsdProxyVersionLabelValue(!v2)},
+	})
+}
+
 // PinToNode restricts the pod to one node, matched by metadata.name because the hostname label can differ.
 func PinToNode(affinity *corev1.Affinity, nodeName string) {
 	addToEveryTerm(affinity, nil, []corev1.NodeSelectorRequirement{{

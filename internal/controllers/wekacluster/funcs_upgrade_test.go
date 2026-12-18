@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/weka/go-steps-engine/lifecycle"
@@ -21,6 +22,8 @@ import (
 	globalconfig "github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/controllers/resources"
+	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -812,4 +815,101 @@ func TestFrontendRollOrder_PairStaysTogetherAcrossListOrders(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("roll order = %v, want %v", got, want)
 	}
+}
+
+func TestRollDriveContainers_HoldsTheDrivePhaseOnNodesNotOnSsdProxyV2(t *testing.T) {
+	const ns = "weka-operator-system"
+	prevNs := globalconfig.Config.OperatorPodNamespace
+	globalconfig.Config.OperatorPodNamespace = ns
+	t.Cleanup(func() { globalconfig.Config.OperatorPodNamespace = prevNs })
+	for image, v2 := range map[string]bool{"roll-v1": false, "roll-v2": true} {
+		if err := services.SetFeatureFlags(context.Background(), image, &domain.FeatureFlags{SsdProxyVidLabelAdd: v2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxy := func(node, image string) *weka.WekaContainer {
+		return &weka.WekaContainer{
+			ObjectMeta: metav1.ObjectMeta{Name: "proxy-" + node, Namespace: ns, Labels: map[string]string{domain.WekaLabelMode: weka.WekaContainerModeSSDProxy}},
+			Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeSSDProxy, NodeAffinity: weka.NodeName(node)},
+			Status:     weka.WekaContainerStatus{NodeAffinity: weka.NodeName(node), LastAppliedImage: image},
+		}
+	}
+	drive := func(name, node, image string) *weka.WekaContainer {
+		return &weka.WekaContainer{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive, NodeAffinity: weka.NodeName(node), ContainerCapacity: 1000, Image: image},
+			Status:     weka.WekaContainerStatus{LastAppliedImage: image},
+		}
+	}
+	loop := func(t *testing.T, proxies []*weka.WekaContainer, containers []*weka.WekaContainer, overrides *weka.WekaClusterSpecOverrides) (client.Client, *wekaClusterReconcilerLoop) {
+		t.Helper()
+		scheme := runtime.NewScheme()
+		_ = weka.AddToScheme(scheme)
+		var objs []client.Object
+		for _, o := range append(proxies, containers...) {
+			objs = append(objs, o)
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+			WithIndex(&weka.WekaContainer{}, "status.nodeAffinity", func(o client.Object) []string {
+				return []string{string(o.(*weka.WekaContainer).Status.NodeAffinity)}
+			}).Build()
+		cluster := &weka.WekaCluster{ObjectMeta: metav1.ObjectMeta{Name: "cl1", Namespace: "default"}, Spec: weka.WekaClusterSpec{Image: "roll-v2", Overrides: overrides}}
+		return c, &wekaClusterReconcilerLoop{cluster: cluster, Recorder: events.NewFakeRecorder(16), Throttler: throttling.NewSyncMapThrottler(), Manager: fakeManagerWithScheme{fakeManagerWithClient{c: c}}}
+	}
+	roll := func(t *testing.T, containers ...*weka.WekaContainer) (client.Client, error) {
+		t.Helper()
+		c, r := loop(t, []*weka.WekaContainer{proxy("n1", "roll-v1"), proxy("n2", "roll-v2")}, containers, nil)
+		return c, r.rollDriveContainers(context.Background(), containers, "roll-v2")
+	}
+	image := func(t *testing.T, c client.Client, name string) string {
+		t.Helper()
+		got := &weka.WekaContainer{}
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Spec.Image
+	}
+
+	t.Run("a held container keeps every drive container unpatched", func(t *testing.T) {
+		c, err := roll(t, drive("a", "n1", "roll-v1"), drive("b", "n2", "roll-v1"), drive("d", "n3", "roll-v1"))
+		var wait *lifecycle.WaitError
+		if !errors.As(err, &wait) ||
+			!strings.Contains(err.Error(), "waiting for ssdproxy v2 on node n1 (run migrate-to-ssdproxy-v2)") ||
+			!strings.Contains(err.Error(), "waiting for the ssdproxy on node n3") {
+			t.Fatalf("err = %v, want a WaitError naming both held nodes", err)
+		}
+		for _, name := range []string{"a", "b", "d"} {
+			if got := image(t, c, name); got != "roll-v1" {
+				t.Errorf("%s patched to %q while a drive container is held", name, got)
+			}
+		}
+	})
+
+	t.Run("upgradeAllAtOnce patches nothing while a drive-sharing node is on v1", func(t *testing.T) {
+		a := drive("a", "n1", "roll-v1")
+		c, r := loop(t, []*weka.WekaContainer{proxy("n1", "roll-v1")}, []*weka.WekaContainer{a}, &weka.WekaClusterSpecOverrides{UpgradeAllAtOnce: true})
+		r.containers = []*weka.WekaContainer{a}
+		err := r.handleImageUpgrade(context.Background())
+		var wait *lifecycle.WaitError
+		if !errors.As(err, &wait) || !strings.Contains(err.Error(), "unset upgradeAllAtOnce") || !strings.Contains(err.Error(), "n1") {
+			t.Fatalf("err = %v, want a WaitError asking to unset upgradeAllAtOnce for n1", err)
+		}
+		if got := image(t, c, "a"); got != "roll-v1" {
+			t.Errorf("a patched to %q while its node is on v1", got)
+		}
+		if ev := <-r.Recorder.(*events.FakeRecorder).Events; !strings.Contains(ev, "WaitingForSsdProxyV2") {
+			t.Errorf("event = %q, want WaitingForSsdProxyV2", ev)
+		}
+	})
+
+	t.Run("with none held, including one the migration flipped, the next container rolls", func(t *testing.T) {
+		c, err := roll(t, drive("a", "n1", "roll-v2"), drive("b", "n2", "roll-v1"))
+		var wait *lifecycle.WaitError
+		if !errors.As(err, &wait) || !strings.Contains(err.Error(), "starting upgrade of container b") {
+			t.Fatalf("err = %v, want the rolling upgrade to start b", err)
+		}
+		if got := image(t, c, "b"); got != "roll-v2" {
+			t.Errorf("b not patched: %q", got)
+		}
+	})
 }

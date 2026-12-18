@@ -16,6 +16,7 @@
 - [CleanStaleVirtualDrivesPayload](#cleanstalevirtualdrivespayload)
 - [RotateSsdProxyPayload](#rotatessdproxypayload)
 - [MigrateToDriveSharingPayload](#migratetodrivesharingpayload)
+- [MigrateToSsdProxyV2Payload](#migratetossdproxyv2payload)
 - [PCIDevices](#pcidevices)
 - [SignOptions](#signoptions)
 - [DriveTypeOverrides](#drivetypeoverrides)
@@ -80,6 +81,7 @@
 | cleanStaleVirtualDrivesPayload | *CleanStaleVirtualDrivesPayload |  |
 | rotateSsdProxyPayload | *RotateSsdProxyPayload |  |
 | migrateToDriveSharingPayload | *MigrateToDriveSharingPayload |  |
+| migrateToSsdProxyV2Payload | *MigrateToSsdProxyV2Payload |  |
 
 ---
 
@@ -182,6 +184,16 @@
 | paused | bool | Paused stops starting new containers; an in-flight one finishes. |
 | signOptions | *SignOptions | SignOptions for the shared re-sign; allowEraseWekaPartitions is always forced on. |
 | driveTypeOverrides | *DriveTypeOverrides |  |
+
+---
+
+## MigrateToSsdProxyV2Payload
+
+| JSON Field | Type | Description |
+|------------|------|-------------|
+| nodeSelector | map[string]string | NodeSelector restricts the campaign to nodes matching these labels. Empty = all nodes that<br>have an ssdproxy. |
+| paused | bool | Paused stops starting new nodes; an in-flight node finishes. |
+| signOptions | *SignOptions | SignOptions for the erasing re-sign; allowEraseWekaPartitions is always forced on. |
 
 ---
 

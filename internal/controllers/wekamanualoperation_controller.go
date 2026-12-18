@@ -272,6 +272,20 @@ func (r *WekaManualOperationReconciler) Reconcile(ctx context.Context, req ctrl.
 			onFailure,
 		)
 		loop.Op = migrateOp
+	case weka.WekaManualOperationActionMigrateToSsdProxyV2:
+		// execSvc is built lazily inside the case for the same reason as rotate-ssdproxy above.
+		execSvc := exec.NewExecService(r.RestClient, r.Mgr.GetConfig())
+		loop.Op = operations.NewMigrateToSsdProxyV2Operation(
+			r.Mgr,
+			execSvc,
+			wekaManualOperation.Spec.Payload.MigrateToSsdProxyV2,
+			wekaManualOperation,
+			r.Recorder,
+			onProgress,
+			onSuccess,
+			// Wired for the one terminal error: an SSD_PROXY_IMAGE_OVERRIDE without ssdproxy v2, which only a helm change clears.
+			onFailure,
+		)
 	default:
 		return ctrl.Result{}, fmt.Errorf("unknown operation type: %s", wekaManualOperation.Spec.Action)
 	}
