@@ -22,3 +22,6 @@
 *.tmproj
 .vscode/
 README.md.gotmpl
+# Python bytecode from running the chart resources locally
+__pycache__/
+*.pyc
