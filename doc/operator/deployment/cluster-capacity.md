@@ -152,7 +152,9 @@ elsewhere you will see a pointer back to this section rather than a repeat.
   on fresh FDs (see [Growth in the default config](#growth-in-the-default-config-dynamic-scaling-disabled)),
   so none of the live/deferred mechanics below apply. **When the flag is opted into (`true`)**,
   growing an existing container adds virtual drives **live** when the increase fits the container's
-  current cores/hugepages (a drive *capacity*-only increase); a grow
+  current cores/hugepages (a drive *capacity*-only increase). A grow never lowers a container's cores: it
+  keeps the larger of its current count and the count it needs (from its capacity, or a pinned
+  `driveCores`). A grow
   that needs **more cores or hugepages** is **deferred** — the operator writes the new spec, the container
   sets `status.podOutdated` and emits `PodOutdated`, and the pod is replaced when
   [pod rotation](../operations/pod-rotation.md) is enabled, otherwise only after you **manually terminate the
@@ -242,7 +244,7 @@ planPool(pool, desiredRaw, inventory):                 # pool is TLC or QLC, pla
     # ("delete them once data migrates"). Falls through to the cases below if no fresh set reaches target.
 
     # Otherwise place ONE uniform set — only the choice of T differs:
-    #   driveContainers pinned   → T = ceil(desiredRaw / driveContainers)         # over existing + new FDs
+    #   driveContainers pinned   → T = ceil(desiredRaw / this pool's pinned FDs)  # over existing + new FDs
     #   pool already has FDs      → planPoolUniformIncrease (pin T0 = smallest existing chunk; see below)
     #   greenfield (no FD yet)    → selectUniform free-picks the smallest N >= minFdNum that tiles evenly
     # placeUniform realizes T (grow existing below T, create the rest). On a shared node it CONVERTS an
@@ -840,8 +842,67 @@ minFdNum ✓.
 | `driveCores: 4` | each container needs `ceil(20/5) = 4` cores ✓ — honored |
 | `driveCores: 3` | **infeasible** — 20 TiB needs 4 cores > 3 (fail fast) |
 
-For **mixed** pools `driveContainers` is the combined total split by raw-capacity ratio; the split
-must keep **both** pools ≥ minFdNum (e.g. 12 at ratio 1:2 ⇒ TLC 4 / QLC 8 ⇒ infeasible, TLC < 6).
+**L2 — Explicit `driveContainers` with both drive types.** A drive container carries every drive type
+its node has, so one failure domain can serve both pools. `driveContainers: N` therefore picks **N failure
+domains**, and each pool fills the chosen ones assigned to it (`pinnedDriveFds`); a failure domain with both
+types can be assigned to one pool only.
+
+A pool gets at most as many FDs as keep its share at or above MinChunk, and an FD whose free room is below
+the pool's smallest possible share is never counted for it. The choice then takes:
+
+1. every FD that already holds a drive container (the operator never removes one), for the pools it
+   holds, and for the pools it can take while each is below its FD limit;
+2. FDs that can take both pools, most free TLC+QLC first;
+3. per pool, its roomiest other FDs until it has `minFdNum`;
+4. the rest one at a time: first to a pool whose share looks too big for its chosen FDs, then to the pool
+   with the larger per-FD share.
+
+If that cannot reach N, one FD less is shared (an FD counts once however many pools it holds) and the
+choice is repeated: first a new FD both pools share, then a pool is added to one existing container less.
+Then every chosen FD is checked by running placement (`fillPinned`, the same code placement runs) for its
+pools on a copy of its nodes, in placement order, at each pool's share `ceil(desiredRaw / its chosen FDs)`,
+followed by the per-container checks: the core limit, a pinned `driveCores` (too small, or extra cores the
+node cannot host) and the per-type minimum. FDs share no nodes, so this is what placement will do
+there; cores and memory a node shares between both pools are counted once, as in placement. An FD that
+fails with both pools is used for one pool only, one that fails for a single pool is dropped for it, and the
+choice is repeated. When no choice reaches N, the refusal names one failed FD and why; when that is the
+cores, the refusal's binding is `driveCores`. A pool that needs no new capacity keeps its FDs and takes no
+part in the choice; an FD that already holds a pool is filled once, on its existing hosts, and an FD whose
+container is on a node that left the inventory is left as it is.
+
+A grown container gets at least one whole 384 GiB virtual drive more, since the allocator adds no smaller
+one: a smaller grow is rounded up where the host has room and skipped otherwise. Every FD that already
+holds a pool must then reach its share (within `capacityDeadbandFraction`), or the plan is refused: the
+pool's total alone would hide an uneven FD.
+
+An FD below its share is grown to the whole share, never to just inside the deadband. When its hosts cannot
+reach the share, it keeps what it holds, and the plan passes only if that is within the deadband of the
+share and the pool's total is within the deadband of its target. An FD just below its share is grown too,
+and each host's grow is rounded up to a whole virtual drive, so an FD can end up above its share by up to
+one virtual drive per host. A label FD's share is split evenly over its hosts: a host already above its part
+keeps what it has and the others grow to theirs, so an FD whose hosts hold uneven amounts ends above its
+share, or is refused when one host lacks the room for its part. The refusal names the FD; free room on its
+hosts or lower `clusterCapacity`.
+
+The choice is greedy: a decision made at one share is not revisited when the pool's FD count later changes,
+so in rare inventories a layout that exists is refused (never placed wrongly).
+
+*Examples* (one node per FD, `minFdNum` 6; matches `Test_PinnedDriveContainers_Layouts`):
+
+| Nodes | `driveContainers` | Result |
+|---|---|---|
+| 8 mixed | 6 | 6 mixed containers on the nodes with the most free TLC+QLC |
+| 6 TLC-only + 9 QLC-only | 12 | 6 TLC + 6 QLC containers (each pool at `minFdNum`) |
+| 6 TLC-only + 9 QLC-only | 15 | 6 TLC + 9 QLC (the extra FDs go to the pool with the larger share) |
+| 4 mixed + 4 TLC-only + 4 QLC-only | 8 | 4 mixed + 2 TLC + 2 QLC (mixed first, then each pool up to 6) |
+| 6 mixed + 2 QLC-only + 2 cordoned TLC-only | 8 | 6 mixed + 2 QLC; cordoned nodes are not counted |
+| 6 TLC-only containers in place, QLC added, `enableDynamicDriveScalingForSharedDrives: true` | 6 | the 6 existing containers grow to mixed; no new nodes (with it off, existing hosts take no new pool, so the pin is refused) |
+| 6 nodes with too little QLC for its share + 6 that fit both | 6 | the 6 that fit both, as mixed |
+| 6 small mixed (2T each type) + 6 TLC-only + 6 QLC-only | 12 | 6 TLC + 6 QLC: mixed containers would get 600G per type, below the per-type minimum |
+| 8 TLC-only (20T) + 8 QLC-only (9T), 60T TLC + 70T QLC | 14 | 6 TLC + 8 QLC: QLC's share at 6 FDs does not fit a 9T node, so it gets the extra FDs |
+| 6 TLC-only containers in place on nodes with free QLC + 6 QLC-only, 2355G QLC added | 12 | 6 new QLC containers: 2355G fits at most 6 FDs, and adding QLC to the 6 existing containers would not reach 12 |
+| 3 TLC-only + 9 QLC-only | 9 | **infeasible** — TLC gets 3 FDs, below 6 |
+| 6 TLC-only, 3.6T TLC, `driveCores: 2` | 6 | **infeasible**, binding `driveCores` — each 615G container is below the 768G that 2 cores need |
 
 **M — Diskless / separate compute node pool.**
 
@@ -930,10 +991,13 @@ cores. You may instead pin any of the four **planner sizing fields** in `dynamic
 exactly**, and any value that violates a constraint makes the plan **fail fast**
 (`ClusterCapacityInfeasible`, nothing created/grown) rather than being clamped:
 
-- **`driveContainers`** — exact total drive-container count (in AUTO mode, container == FD). For
-  mixed pools it is the combined total split by raw-capacity ratio. Fails fast below `minFdNum`,
-  above available FDs, with a per-container share below MinChunk, or (mixed) when the split drops a
-  pool below `minFdNum`. (Example [L](#explicit-sizing-and-separate-compute-pool).)
+- **`driveContainers`** — exact failure-domain count. In AUTO mode a failure domain is one host, so this is
+  also the container count; with label failure domains of several hosts, a failure domain gets a container
+  on each host it splits its share over, so the cluster can have more containers than `driveContainers`.
+  With both drive types it picks that many FDs and each pool fills the ones assigned to it. Fails fast below
+  `minFdNum`, below the FDs already holding drive containers, when fewer FDs can take a container, when
+  a pool gets fewer than `minFdNum` of them, or with a per-container share below MinChunk. (Examples
+  [L, L2](#explicit-sizing-and-separate-compute-pool).)
 - **`driveCores`** — fixed per-container core count, at most `maxCoresPerContainer` (**19**; see the
   admission policy below). Fails fast when a container's capacity needs more cores, or a node cannot
   host the pinned cores. Pinning *more* than needed is allowed if the node has room.
@@ -964,7 +1028,7 @@ clusterCapacity planning.
 | `requiredComputeCores` cannot fit one-per-node on the compute nodes' headroom — cores **and** `hugepagesFor(count, cores)` MiB both required — (or `computeContainers` exceeds the compute-node count) |
 | explicit `computeCores` exceeds per-node compute core **or** hugepages headroom, or `computeContainers × computeCores < requiredComputeCores` |
 | a container's derived cores exceed `capacityPlannerConstraints.maxCoresPerContainer` (**19**) — raise `driveContainers` or lower `clusterCapacity` |
-| explicit `driveContainers < minFdNum`, `> available FDs`, or per-container share `< 384 GiB`; for mixed pools, the raw-ratio split drops a pool below `minFdNum` |
+| explicit `driveContainers < minFdNum`, below the FDs already holding drive containers, `> available FDs`, a pool gets fewer than `minFdNum` of the chosen FDs, or per-container share `< 384 GiB` |
 | explicit `driveCores` smaller than a container's capacity needs, or a node cannot host the pinned `driveCores` |
 | a new drive container's TLC (or QLC) is below its drive cores × 384 GiB while `enforceMinDrivesPerTypePerCore=true` (the default; with `false` only the total number of drives counts, each type split into drives of at least 384 GiB) — raise the TLC (or QLC) share of this cluster's `driveTypesRatio`, set the Helm value `driveSharing.enforceMinDrivesPerTypePerCore=false` (applies to all clusters), or raise `clusterCapacity`; see [Drive Sharing](../operations/drive-sharing.md#enforcemindrivespertypepercore) |
 | `stripeWidth < 3` or `redundancyLevel < 2`; `clusterCapacity <= 0` (hot spare is optional, `hotSpare >= 0`) |
