@@ -1,6 +1,8 @@
 package capacityplanner
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -953,6 +955,38 @@ func Test_DriveContainers_Pinned_ScalingOff_DoesNotGrowExisting(t *testing.T) {
 	}
 }
 
+// With growth off, an existing FD within the deadband of the pinned share is not refused.
+func Test_DriveContainers_Pinned_ScalingOff_WithinDeadbandNotRefused(t *testing.T) {
+	s := testScheme()
+	cons := testCons()
+	cons.AllowInPlaceGrowth = false
+	cons.CapacityDeadbandFraction = 0.05
+	var existingDrives []ExistingContainer
+	var inv []NodeCapacity
+	for i := 1; i <= 3; i++ {
+		n := "old" + itoa(i)
+		existingDrives = append(existingDrives, ExistingContainer{Name: "c" + itoa(i), Node: n, FDValue: n, TlcGiB: 3990, NumCores: 1})
+		inv = append(inv, node(n, 10*tib, 0, 64))
+	}
+	inv = append(inv, nodes(4, 10*tib, 0, 64, "new")...)
+	plan := planCap(DesiredCapacity{TlcRawGiB: 24000, DriveContainers: 6}, s, existingDrives, inv, cons) // T = 4,000 GiB
+	if plan.Infeasible != "" {
+		t.Fatalf("3,990 GiB is within 5%% of 4,000 GiB, want feasible, got %q", plan.Infeasible)
+	}
+	if len(plan.Grow) != 0 || len(plan.Create) != 3 {
+		t.Fatalf("want 3 new containers and no grow, got Create=%+v Grow=%+v", plan.Create, plan.Grow)
+	}
+}
+
+// A pin the pool can't spread over without its share falling below MinChunk names that minimum.
+func Test_DriveContainers_PinAboveChunkCap_NamesMinChunk(t *testing.T) {
+	s := testScheme()
+	plan := planCap(DesiredCapacity{TlcRawGiB: 2400, DriveContainers: 8}, s, nil, nodes(12, 10*tib, 0, 64, "n"), testCons())
+	if !strings.Contains(plan.Infeasible, "below the 384 GiB minimum virtual drive") {
+		t.Fatalf("want the 384 GiB minimum named, got %q", plan.Infeasible)
+	}
+}
+
 func Test_DriveContainers_BelowMinFd_Infeasible(t *testing.T) {
 	s := testScheme() // minFdNum = 6
 	plan := planCap(desiredDrive(90*tib, s, ratio(1, 0), 5, 0), s, nil, nodes(12, 100*tib, 0, 64, "n"), testCons())
@@ -970,35 +1004,672 @@ func Test_DriveContainers_ExceedsAvailableFds_Infeasible(t *testing.T) {
 	}
 }
 
-func Test_DriveContainers_Mixed_SplitByRatio(t *testing.T) {
+func Test_DriveContainers_Mixed_SkewedRatio_BelowTwiceMinFd_Feasible(t *testing.T) {
 	s := testScheme() // minFdNum = 6
-	// rawTLC=60, qlcRaw=180 (ratio 1:3). driveContainers=24 -> split 6 TLC + 18 QLC by raw ratio.
-	inv := append(nodes(6, 100*tib, 0, 64, "t"), nodes(18, 0, 100*tib, 64, "q")...)
-	plan := planCap(desiredDrive(120*tib, s, ratio(1, 3), 24, 0), s, nil, inv, testCons())
+	// ratio 1:60 with driveContainers=8 < 2*minFd: a raw-ratio split would leave TLC with ~0 FDs.
+	inv := nodes(12, 200*tib, 200*tib, 64, "n")
+	plan := planCap(desiredDrive(400*tib, s, ratio(1, 60), 8, 0), s, nil, inv, testCons())
 	if plan.Infeasible != "" {
 		t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
 	}
-	tlcCount, qlcCount := 0, 0
-	for _, c := range plan.Create {
-		switch c.Type {
-		case DriveTypeTLC:
-			tlcCount++
-		case DriveTypeQLC:
-			qlcCount++
-		}
+	if len(plan.Create) != 8 {
+		t.Fatalf("want 8 containers, got %d", len(plan.Create))
 	}
-	if tlcCount != 6 || qlcCount != 18 {
-		t.Fatalf("want 6 TLC + 18 QLC containers (24 split by ratio), got %d + %d", tlcCount, qlcCount)
+	for _, c := range plan.Create {
+		if c.TlcGiB <= 0 || c.QlcGiB <= 0 {
+			t.Fatalf("want TLC and QLC on every container, got %+v", c)
+		}
 	}
 }
 
-func Test_DriveContainers_Mixed_SplitBelowMinFd_Infeasible(t *testing.T) {
-	s := testScheme() // minFdNum = 6
-	// driveContainers=12, ratio 1:3 -> TLC share round(12*60/240)=3 < minFdNum -> fail fast.
-	inv := append(nodes(6, 100*tib, 0, 64, "t"), nodes(18, 0, 100*tib, 64, "q")...)
-	plan := planCap(desiredDrive(120*tib, s, ratio(1, 3), 12, 0), s, nil, inv, testCons())
-	if plan.Infeasible == "" {
-		t.Fatalf("want infeasible: ratio split drops TLC pool below minFdNum")
+// layout renders a plan's drive containers one per line, sorted: "<node> new TLC 4T QLC 40T" for a
+// create, "<container> grow TLC 4T QLC 40T" for a grow (final capacity). A pool with no capacity is left out.
+func layout(p CapacityPlan) string {
+	size := func(gib int) string {
+		if gib%tib == 0 {
+			return fmt.Sprintf("%dT", gib/tib)
+		}
+		return fmt.Sprintf("%dG", gib)
+	}
+	line := func(name, kind string, tlc, qlc int) string {
+		l := name + " " + kind
+		if tlc > 0 {
+			l += " TLC " + size(tlc)
+		}
+		if qlc > 0 {
+			l += " QLC " + size(qlc)
+		}
+		return l
+	}
+	var lines []string
+	for _, c := range p.Create {
+		lines = append(lines, line(c.Node, "new", c.TlcGiB, c.QlcGiB))
+	}
+	for _, g := range p.Grow {
+		lines = append(lines, line(g.Name, "grow", g.NewTlcGiB, g.NewQlcGiB))
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+func cordoned(nc NodeCapacity) NodeCapacity {
+	nc.IneligibleReason = "cordoned"
+	return nc
+}
+
+// labelFdContainers / labelFdInventory: FDs f1-f6 each hold a TLC 4T container on a1-a6; f1 also has a
+// free host b1, and f7 is one free mixed host x7.
+func labelFdContainers() (out []ExistingContainer) {
+	for i := 1; i <= 6; i++ {
+		out = append(out, ExistingContainer{Name: "a" + itoa(i), Node: "a" + itoa(i), FDValue: "f" + itoa(i), TlcGiB: 4 * tib, NumCores: 1})
+	}
+	return out
+}
+
+func labelFdInventory() (out []NodeCapacity) {
+	for i := 1; i <= 6; i++ {
+		nc := node("a"+itoa(i), 20*tib, 0, 64)
+		nc.FDValue = "f" + itoa(i)
+		out = append(out, nc)
+	}
+	b1, x7 := node("b1", 50*tib, 0, 64), node("x7", 50*tib, 100*tib, 64)
+	b1.FDValue, x7.FDValue = "f1", "f7"
+	return append(out, b1, x7)
+}
+
+// sixTlc4T: n1-n6 each hold a 4 TiB TLC container.
+func sixTlc4T() (out []ExistingContainer) {
+	for i := 1; i <= 6; i++ {
+		n := "n" + itoa(i)
+		out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+	}
+	return out
+}
+
+// Pinned driveContainers=N (planPoolExplicit via pinnedDriveFds): the planner chooses N failure domains,
+// and each pool fills the chosen ones that have its drive type. Unless noted, every node is its own FD,
+// with 64 cores; minFdNum = 6. Desired capacity is raw GiB, so per-FD shares come out round.
+func Test_PinnedDriveContainers_Layouts(t *testing.T) {
+	join := func(parts ...[]NodeCapacity) (out []NodeCapacity) {
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	cases := []struct {
+		name     string
+		desired  DesiredCapacity
+		existing []ExistingContainer
+		inv      []NodeCapacity
+		want     string // layout(plan), or the infeasible reason substring when wantErr
+		wantErr  bool
+	}{
+		{
+			// All nodes mixed: one container per FD carries both pools; the 6 nodes with the most free
+			// TLC+QLC are chosen (a* 110T before b* 70T, then by name).
+			name:    "all nodes mixed",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 240 * tib, DriveContainers: 6},
+			inv:     join(nodes(4, 10*tib, 100*tib, 64, "a"), nodes(4, 10*tib, 60*tib, 64, "b")),
+			want: `a1 new TLC 4T QLC 40T
+a2 new TLC 4T QLC 40T
+a3 new TLC 4T QLC 40T
+a4 new TLC 4T QLC 40T
+b1 new TLC 4T QLC 40T
+b2 new TLC 4T QLC 40T`,
+		},
+		{
+			// TLC-only and QLC-only nodes, pin below their total: each pool gets minFdNum FDs.
+			name:    "separate TLC and QLC nodes, pin 12",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 24 * tib, DriveContainers: 12},
+			inv:     join(nodes(6, 10*tib, 0, 64, "t"), nodes(9, 0, 100*tib, 64, "q")),
+			want: `q1 new QLC 4T
+q2 new QLC 4T
+q3 new QLC 4T
+q4 new QLC 4T
+q5 new QLC 4T
+q6 new QLC 4T
+t1 new TLC 4T
+t2 new TLC 4T
+t3 new TLC 4T
+t4 new TLC 4T
+t5 new TLC 4T
+t6 new TLC 4T`,
+		},
+		{
+			// FDs beyond each pool's minimum go to the pool with the larger per-FD share (QLC 15T vs TLC 4T);
+			// TLC has no more nodes anyway.
+			name:    "separate TLC and QLC nodes, pin 15",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 90 * tib, DriveContainers: 15},
+			inv:     join(nodes(6, 10*tib, 0, 64, "t"), nodes(9, 0, 100*tib, 64, "q")),
+			want: `q1 new QLC 10T
+q2 new QLC 10T
+q3 new QLC 10T
+q4 new QLC 10T
+q5 new QLC 10T
+q6 new QLC 10T
+q7 new QLC 10T
+q8 new QLC 10T
+q9 new QLC 10T
+t1 new TLC 4T
+t2 new TLC 4T
+t3 new TLC 4T
+t4 new TLC 4T
+t5 new TLC 4T
+t6 new TLC 4T`,
+		},
+		{
+			// Mixed nodes are chosen first, even though the TLC-only nodes have more free TLC; each pool then
+			// tops up to minFdNum from its single-type nodes: 4 mixed + 2 TLC-only + 2 QLC-only = 8.
+			name:    "mixed, TLC-only and QLC-only nodes",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 240 * tib, DriveContainers: 8},
+			inv:     join(nodes(4, 10*tib, 100*tib, 64, "m"), nodes(4, 20*tib, 0, 64, "t"), nodes(4, 0, 100*tib, 64, "q")),
+			want: `m1 new TLC 4T QLC 40T
+m2 new TLC 4T QLC 40T
+m3 new TLC 4T QLC 40T
+m4 new TLC 4T QLC 40T
+q1 new QLC 40T
+q2 new QLC 40T
+t1 new TLC 4T
+t2 new TLC 4T`,
+		},
+		{
+			// Cordoned nodes cannot take a new container, so they do not count: TLC has 6 FDs (the mixed
+			// ones) and the other 2 go to the QLC-only nodes.
+			name:    "cordoned nodes are not counted",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 320 * tib, DriveContainers: 8},
+			inv: join(nodes(6, 10*tib, 100*tib, 64, "m"), nodes(2, 0, 100*tib, 64, "q"),
+				[]NodeCapacity{cordoned(node("c1", 10*tib, 0, 64)), cordoned(node("c2", 10*tib, 0, 64))}),
+			want: `m1 new TLC 4T QLC 40T
+m2 new TLC 4T QLC 40T
+m3 new TLC 4T QLC 40T
+m4 new TLC 4T QLC 40T
+m5 new TLC 4T QLC 40T
+m6 new TLC 4T QLC 40T
+q1 new QLC 40T
+q2 new QLC 40T`,
+		},
+		{
+			// Adding QLC to a pinned TLC-only cluster: the existing FDs are the pinned ones, so their
+			// containers become mixed in place, even though the empty e* nodes have more free QLC.
+			name:    "grow adds the second pool to existing containers",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 240 * tib, DriveContainers: 6},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					n := "n" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv: join(nodes(6, 6*tib, 100*tib, 64, "n"), nodes(6, 0, 200*tib, 64, "e")),
+			want: `n1 grow TLC 4T QLC 40T
+n2 grow TLC 4T QLC 40T
+n3 grow TLC 4T QLC 40T
+n4 grow TLC 4T QLC 40T
+n5 grow TLC 4T QLC 40T
+n6 grow TLC 4T QLC 40T`,
+		},
+		{
+			// a* have the most free TLC but cannot hold the 10T QLC share, so the b* nodes, which hold both
+			// shares, are chosen.
+			name:    "nodes that cannot hold one pool's share are skipped for it",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 60 * tib, DriveContainers: 6},
+			inv:     join(nodes(6, 10*tib, 5*tib, 64, "a"), nodes(6, 5*tib, 20*tib, 64, "b")),
+			want: `b1 new TLC 4T QLC 10T
+b2 new TLC 4T QLC 10T
+b3 new TLC 4T QLC 10T
+b4 new TLC 4T QLC 10T
+b5 new TLC 4T QLC 10T
+b6 new TLC 4T QLC 10T`,
+		},
+		{
+			// The choice is repeated with each pool's real share: at 14 FDs TLC's share is 6T, which the
+			// smaller t7/t8 hold, so they are kept rather than discarded at the first, larger share.
+			name:    "a node too small at first fits once the pool has more FDs",
+			desired: DesiredCapacity{TlcRawGiB: 48 * tib, QlcRawGiB: 240 * tib, DriveContainers: 14},
+			inv: join(nodes(6, 10*tib, 0, 64, "t"), []NodeCapacity{node("t7", 7*tib, 0, 64), node("t8", 7*tib, 0, 64)},
+				nodes(6, 0, 100*tib, 64, "q"), []NodeCapacity{node("q7", 0, 20*tib, 64), node("q8", 0, 20*tib, 64), node("q9", 0, 20*tib, 64)}),
+			want: `q1 new QLC 40T
+q2 new QLC 40T
+q3 new QLC 40T
+q4 new QLC 40T
+q5 new QLC 40T
+q6 new QLC 40T
+t1 new TLC 6T
+t2 new TLC 6T
+t3 new TLC 6T
+t4 new TLC 6T
+t5 new TLC 6T
+t6 new TLC 6T
+t7 new TLC 6T
+t8 new TLC 6T`,
+		},
+		{
+			// Label FDs: f1 holds a TLC container on a1 and has a free host b1. f1 is filled once (a1 grows),
+			// not a second time on b1; the seventh FD is f7.
+			name:     "an FD that already holds the pool is not filled again on another host",
+			desired:  DesiredCapacity{TlcRawGiB: 42 * tib, DriveContainers: 7},
+			existing: labelFdContainers(),
+			inv:      labelFdInventory(),
+			want: `a1 grow TLC 6T
+a2 grow TLC 6T
+a3 grow TLC 6T
+a4 grow TLC 6T
+a5 grow TLC 6T
+a6 grow TLC 6T
+x7 new TLC 6T`,
+		},
+		{
+			// Same, adding QLC: only f7 has QLC, so QLC cannot reach minFdNum.
+			name:     "adding a pool that only one FD can hold is refused",
+			desired:  DesiredCapacity{TlcRawGiB: 42 * tib, QlcRawGiB: 70 * tib, DriveContainers: 7},
+			existing: labelFdContainers(),
+			inv:      labelFdInventory(),
+			want:     "driveContainers=7 gives QLC only 1 failure domains that can hold its share, below the required 6",
+			wantErr:  true,
+		},
+		{
+			// Mixed first would give each pool 9 FDs: a mixed container then gets 600G of each type at 2 cores,
+			// below the per-type minimum of 2 x 384G. Those FDs fail the placement check, so the m* nodes are
+			// left out and each pool takes its single-type nodes at 900G.
+			name:    "mixed containers that would miss the per-type minimum are not used",
+			desired: DesiredCapacity{TlcRawGiB: 5400, QlcRawGiB: 5400, DriveContainers: 12},
+			inv:     join(nodes(6, 2*tib, 2*tib, 64, "m"), nodes(6, 4*tib, 0, 64, "t"), nodes(6, 0, 4*tib, 64, "q")),
+			want: `q1 new QLC 900G
+q2 new QLC 900G
+q3 new QLC 900G
+q4 new QLC 900G
+q5 new QLC 900G
+q6 new QLC 900G
+t1 new TLC 900G
+t2 new TLC 900G
+t3 new TLC 900G
+t4 new TLC 900G
+t5 new TLC 900G
+t6 new TLC 900G`,
+		},
+		{
+			// After 6 + 6, QLC's share (70T / 6) is more than a 9T node holds, so both extra FDs go to QLC:
+			// 6 TLC at 10T + 8 QLC at 8.75T.
+			name:    "extra FDs go to the pool whose share does not fit yet",
+			desired: DesiredCapacity{TlcRawGiB: 60 * tib, QlcRawGiB: 70 * tib, DriveContainers: 14},
+			inv:     join(nodes(8, 20*tib, 0, 64, "t"), nodes(8, 0, 9*tib, 64, "q")),
+			want: `q1 new QLC 8960G
+q2 new QLC 8960G
+q3 new QLC 8960G
+q4 new QLC 8960G
+q5 new QLC 8960G
+q6 new QLC 8960G
+q7 new QLC 8960G
+q8 new QLC 8960G
+t1 new TLC 10T
+t2 new TLC 10T
+t3 new TLC 10T
+t4 new TLC 10T
+t5 new TLC 10T
+t6 new TLC 10T`,
+		},
+		{
+			// QLC's share is at least 152T / 10 = 15.2T, so s1/s2 (14T QLC) can never hold QLC and are not
+			// counted for it: they become TLC-only, and m1/m2 (30T QLC) are the shared ones.
+			name:    "a node that can never hold a pool's share is not counted for it",
+			desired: DesiredCapacity{TlcRawGiB: 51968, QlcRawGiB: 155904, DriveContainers: 10},
+			inv: []NodeCapacity{
+				node("a1", 14*tib, 60*tib, 64), node("a2", 14*tib, 30*tib, 64),
+				node("m1", 7*tib, 30*tib, 64), node("m2", 7*tib, 30*tib, 64),
+				node("s1", 7*tib, 14*tib, 64), node("s2", 7*tib, 14*tib, 64),
+				node("t1", 30*tib, 0, 64), node("t2", 7*tib, 0, 64),
+				node("q1", 0, 60*tib, 64), node("q2", 0, 30*tib, 64), node("q3", 0, 7*tib, 64),
+			},
+			want: `a1 new TLC 6496G QLC 25984G
+a2 new TLC 6496G QLC 25984G
+m1 new TLC 6496G QLC 25984G
+m2 new TLC 6496G QLC 25984G
+q1 new QLC 25984G
+q2 new QLC 25984G
+s1 new TLC 6496G
+s2 new TLC 6496G
+t1 new TLC 6496G
+t2 new TLC 6496G`,
+		},
+		{
+			// TLC (2885G) can use at most 7 FDs before its share drops below the 384G minimum. Sharing all
+			// four mixed nodes caps the union at 11, so sharing is reduced until 12 distinct FDs fit:
+			// 6 TLC (m1, m2 and t1-t4) + 6 QLC (m3, m4 and q1-q4), none shared.
+			name:    "fewer shared FDs when sharing cannot reach the pin",
+			desired: DesiredCapacity{TlcRawGiB: 2885, QlcRawGiB: 28858, DriveContainers: 12},
+			inv: []NodeCapacity{
+				node("m1", 100*tib, 14*tib, 64), node("m2", 30*tib, 14*tib, 64), node("m3", 30*tib, 7*tib, 64), node("m4", 2*tib, 30*tib, 64),
+				node("t1", 100*tib, 0, 64), node("t2", 60*tib, 0, 64), node("t3", 60*tib, 0, 64), node("t4", 60*tib, 0, 64),
+				node("q1", 0, 30*tib, 64), node("q2", 0, 30*tib, 64), node("q3", 0, 7*tib, 64), node("q4", 0, 7*tib, 64),
+			},
+			want: `m1 new TLC 481G
+m2 new TLC 481G
+m3 new QLC 4810G
+m4 new QLC 4810G
+q1 new QLC 4810G
+q2 new QLC 4810G
+q3 new QLC 4810G
+q4 new QLC 4810G
+t1 new TLC 481G
+t2 new TLC 481G
+t3 new TLC 481G
+t4 new TLC 481G`,
+		},
+		{
+			// n6 left the inventory but its container still counts as one of the 7 FDs; one new FD is added.
+			name:    "an existing container on a node that left the inventory still counts",
+			desired: DesiredCapacity{TlcRawGiB: 28 * tib, DriveContainers: 7},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					n := "n" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv:  join(nodes(5, 10*tib, 0, 64, "n"), nodes(4, 10*tib, 0, 64, "e")),
+			want: `e1 new TLC 4T`,
+		},
+		{
+			// Raising capacity at a pin equal to the existing count grows the containers in place.
+			name:     "raising capacity at the same pin grows the existing containers",
+			desired:  DesiredCapacity{TlcRawGiB: 30 * tib, DriveContainers: 6},
+			existing: sixTlc4T(),
+			inv:      nodes(8, 10*tib, 0, 64, "n"),
+			want: `n1 grow TLC 5T
+n2 grow TLC 5T
+n3 grow TLC 5T
+n4 grow TLC 5T
+n5 grow TLC 5T
+n6 grow TLC 5T`,
+		},
+		{
+			// A share of 4352 GiB would grow each 4 TiB container by 256 GiB, less than one 384 GiB virtual
+			// drive, which the allocator cannot add: each grows by a whole drive instead.
+			name:     "a grow smaller than one drive is rounded up to one",
+			desired:  DesiredCapacity{TlcRawGiB: 6 * 4352, DriveContainers: 6},
+			existing: sixTlc4T(),
+			inv:      nodes(6, 10*tib, 0, 64, "n"),
+			want: `n1 grow TLC 4480G
+n2 grow TLC 4480G
+n3 grow TLC 4480G
+n4 grow TLC 4480G
+n5 grow TLC 4480G
+n6 grow TLC 4480G`,
+		},
+		{
+			// As above with room for 300 GiB more on each host: no whole drive fits, so nothing grows.
+			name:     "a grow smaller than one drive without room for one is refused",
+			desired:  DesiredCapacity{TlcRawGiB: 6 * 4352, DriveContainers: 6},
+			existing: sixTlc4T(),
+			inv:      nodes(6, 300, 0, 64, "n"),
+			want:     "below the 384 GiB minimum virtual drive",
+			wantErr:  true,
+		},
+		{
+			// n6 holds 6 TiB, the share is 5 TiB; n1 has no room to grow. The other FDs reach the pool
+			// total, but n1 would stay below the share, so the plan is refused.
+			name:    "an existing failure domain that cannot reach the share is refused",
+			desired: DesiredCapacity{TlcRawGiB: 30 * tib, DriveContainers: 6},
+			existing: func() []ExistingContainer {
+				out := sixTlc4T()
+				out[5].TlcGiB = 6 * tib
+				return out
+			}(),
+			inv: []NodeCapacity{node("n1", 0, 0, 64), node("n2", 10*tib, 0, 64), node("n3", 10*tib, 0, 64),
+				node("n4", 10*tib, 0, 64), node("n5", 10*tib, 0, 64), node("n6", 10*tib, 0, 64)},
+			want:    "failure domain n1 can hold only 4096 GiB of its 5120 GiB share",
+			wantErr: true,
+		},
+		{
+			// Label FDs f1-f6 hold TLC on a_i; QLC goes to their free QLC hosts y_i, new in those FDs.
+			name:    "a pool added on another host of an FD that holds the other pool",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 60 * tib, DriveContainers: 6},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					out = append(out, ExistingContainer{Name: "a" + itoa(i), Node: "a" + itoa(i), FDValue: "f" + itoa(i), TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv: func() (out []NodeCapacity) {
+				for i := 1; i <= 6; i++ {
+					a, y := node("a"+itoa(i), 10*tib, 0, 64), node("y"+itoa(i), 0, 100*tib, 64)
+					a.FDValue, y.FDValue = "f"+itoa(i), "f"+itoa(i)
+					out = append(out, a, y)
+				}
+				return out
+			}(),
+			want: `y1 new QLC 10T
+y2 new QLC 10T
+y3 new QLC 10T
+y4 new QLC 10T
+y5 new QLC 10T
+y6 new QLC 10T`,
+		},
+		{
+			// Six 512 GiB FDs and a pin of 7 for 3300 GiB: the new FD's share is ceil(3300/7) = 472 GiB, above
+			// the minimum, though the capacity left to place is only 228 GiB.
+			name:    "a new FD's share is the pool's share, not what is left to place",
+			desired: DesiredCapacity{TlcRawGiB: 3300, DriveContainers: 7},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					n := "n" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 512, NumCores: 1})
+				}
+				return out
+			}(),
+			inv:  nodes(8, 10*tib, 0, 64, "n"),
+			want: `n7 new TLC 472G`,
+		},
+		{
+			// ceil(2303/6) = 384 GiB, exactly the minimum: six FDs are allowed.
+			name:    "a share rounded up to exactly the minimum chunk is allowed",
+			desired: DesiredCapacity{TlcRawGiB: 2303, DriveContainers: 6},
+			inv:     nodes(6, 10*tib, 0, 64, "n"),
+			want: `n1 new TLC 384G
+n2 new TLC 384G
+n3 new TLC 384G
+n4 new TLC 384G
+n5 new TLC 384G
+n6 new TLC 384G`,
+		},
+		{
+			// FD f1's container is on a1, which left the inventory. f1 already counts, so its free host b1 is
+			// not filled as a new FD; the two new FDs are x7 and x8.
+			name:     "an FD whose container left the inventory is not filled again on its other host",
+			desired:  DesiredCapacity{TlcRawGiB: 32 * tib, DriveContainers: 8},
+			existing: labelFdContainers(),
+			inv:      append(labelFdInventory()[1:], node("x8", 50*tib, 0, 64)),
+			want: `x7 new TLC 4T
+x8 new TLC 4T`,
+		},
+		{
+			// 2355 GiB of QLC fits at most 6 FDs (384 GiB each). Adding QLC to the 6 existing TLC containers
+			// would use all 6 and reach only 6 of the 12 FDs, so QLC goes to the 6 empty nodes instead.
+			name:    "a pool is added to fewer existing containers when new FDs are needed for the pin",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 2355, DriveContainers: 12},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					n := "m" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv: join(nodes(6, 10*tib, 10*tib, 64, "m"), nodes(6, 0, 10*tib, 64, "q")),
+			want: `q1 new QLC 393G
+q2 new QLC 393G
+q3 new QLC 393G
+q4 new QLC 393G
+q5 new QLC 393G
+q6 new QLC 393G`,
+		},
+		{
+			// As above with 3 empty nodes and a pin of 9: QLC joins 3 existing containers and takes the 3 new.
+			name:    "a pool joins only as many existing containers as the pin leaves room for",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 2355, DriveContainers: 9},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					n := "m" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv: join(nodes(6, 10*tib, 10*tib, 64, "m"), nodes(3, 0, 10*tib, 64, "q")),
+			want: `m1 grow TLC 4T QLC 393G
+m2 grow TLC 4T QLC 393G
+m3 grow TLC 4T QLC 393G
+q1 new QLC 393G
+q2 new QLC 393G
+q3 new QLC 393G`,
+		},
+		{
+			// TLC joins the 6 QLC containers and QLC 3 of the TLC ones, which leaves the pin 3 FDs short. TLC
+			// has no new FD to take instead, so QLC joins fewer and takes q1-q3; TLC keeps its 12 FDs, as its
+			// 4 TiB share at 6 FDs would not fit on m*.
+			name:    "only a pool that can take a new FD joins fewer existing containers",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 3500, DriveContainers: 15},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 6; i++ {
+					m, p := "m"+itoa(i), "p"+itoa(i)
+					out = append(out,
+						ExistingContainer{Name: m, Node: m, FDValue: m, TlcGiB: 1024, NumCores: 1},
+						ExistingContainer{Name: p, Node: p, FDValue: p, QlcGiB: 384, NumCores: 1})
+				}
+				return out
+			}(),
+			inv: func() (out []NodeCapacity) {
+				for i := 1; i <= 6; i++ {
+					out = append(out, node("m"+itoa(i), 1536, 10*tib, 64), node("p"+itoa(i), 3*tib, 1*tib, 64))
+				}
+				return append(out, nodes(3, 0, 10*tib, 64, "q")...)
+			}(),
+			want: `m1 grow TLC 2T
+m2 grow TLC 2T
+m3 grow TLC 2T
+m4 grow TLC 2T
+m5 grow TLC 2T
+m6 grow TLC 2T
+p1 grow TLC 2T QLC 768G
+p2 grow TLC 2T QLC 768G
+p3 grow TLC 2T QLC 768G
+p4 grow TLC 2T QLC 768G
+p5 grow TLC 2T QLC 768G
+p6 grow TLC 2T QLC 768G
+q1 new QLC 389G
+q2 new QLC 389G
+q3 new QLC 389G`,
+		},
+		{
+			// Label FDs f1-f6 = {xN: mixed, 2 CPUs; yN: QLC-only}. TLC uses up xN's CPU, so QLC goes to yN in
+			// the same FD, as placement finds it after TLC is placed.
+			name:    "in a multi-host FD the second pool uses the host the first one left room on",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 240 * tib, DriveContainers: 6},
+			inv: func() (out []NodeCapacity) {
+				for i := 1; i <= 6; i++ {
+					x, y := node("x"+itoa(i), 10*tib, 100*tib, 2), node("y"+itoa(i), 0, 100*tib, 64)
+					x.FDValue, y.FDValue = "f"+itoa(i), "f"+itoa(i)
+					out = append(out, x, y)
+				}
+				return out
+			}(),
+			want: `x1 new TLC 4T
+x2 new TLC 4T
+x3 new TLC 4T
+x4 new TLC 4T
+x5 new TLC 4T
+x6 new TLC 4T
+y1 new QLC 40T
+y2 new QLC 40T
+y3 new QLC 40T
+y4 new QLC 40T
+y5 new QLC 40T
+y6 new QLC 40T`,
+		},
+		{
+			name:    "a pool with fewer than minFdNum nodes is refused",
+			desired: DesiredCapacity{TlcRawGiB: 12 * tib, QlcRawGiB: 36 * tib, DriveContainers: 9},
+			inv:     join(nodes(3, 10*tib, 0, 64, "t"), nodes(9, 0, 100*tib, 64, "q")),
+			want:    "driveContainers=9 gives TLC only 3 failure domains that can hold its share, below the required 6",
+			wantErr: true,
+		},
+		{
+			name:    "a pin below the existing failure domains is refused",
+			desired: DesiredCapacity{TlcRawGiB: 48 * tib, DriveContainers: 6},
+			existing: func() (out []ExistingContainer) {
+				for i := 1; i <= 8; i++ {
+					n := "n" + itoa(i)
+					out = append(out, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+				}
+				return out
+			}(),
+			inv:     nodes(8, 6*tib, 0, 64, "n"),
+			want:    "driveContainers=6 is below the 8 failure domains that already hold drive containers",
+			wantErr: true,
+		},
+		{
+			name:    "a pin below minFdNum is refused",
+			desired: DesiredCapacity{TlcRawGiB: 24 * tib, QlcRawGiB: 240 * tib, DriveContainers: 5},
+			inv:     nodes(8, 10*tib, 100*tib, 64, "n"),
+			want:    "driveContainers=5 is below the required 6 failure domains",
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := planCap(tc.desired, testScheme(), tc.existing, tc.inv, testCons())
+			if tc.wantErr {
+				if !strings.Contains(plan.Infeasible, tc.want) {
+					t.Fatalf("want infeasible containing %q, got %q", tc.want, plan.Infeasible)
+				}
+				return
+			}
+			if plan.Infeasible != "" {
+				t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
+			}
+			if got := layout(plan); got != tc.want {
+				t.Fatalf("layout:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// With in-place growth disabled a pinned plan grows no existing container: label FD L holds 1 TiB + 3 TiB
+// on two hosts, which covers its 4 TiB share in total, so only the new FD n7 is placed.
+func Test_PinnedDriveContainers_GrowthDisabledLeavesExistingFds(t *testing.T) {
+	existing := []ExistingContainer{
+		{Name: "l1", Node: "l1", FDValue: "L", TlcGiB: 1 * tib, NumCores: 1},
+		{Name: "l2", Node: "l2", FDValue: "L", TlcGiB: 3 * tib, NumCores: 1},
+	}
+	l1, l2 := node("l1", 10*tib, 0, 64), node("l2", 10*tib, 0, 64)
+	l1.FDValue, l2.FDValue = "L", "L"
+	inv := []NodeCapacity{l1, l2}
+	for i := 2; i <= 6; i++ {
+		n := "n" + itoa(i)
+		existing = append(existing, ExistingContainer{Name: n, Node: n, FDValue: n, TlcGiB: 4 * tib, NumCores: 1})
+		inv = append(inv, node(n, 10*tib, 0, 64))
+	}
+	inv = append(inv, node("n7", 10*tib, 0, 64))
+	cons := testCons()
+	cons.AllowInPlaceGrowth = false
+	plan := planCap(DesiredCapacity{TlcRawGiB: 28 * tib, DriveContainers: 7}, testScheme(), existing, inv, cons)
+	if got := layout(plan); plan.Infeasible != "" || got != "n7 new TLC 4T" {
+		t.Fatalf("want only n7 new TLC 4T, got:\n%s\n(infeasible: %s)", got, plan.Infeasible)
+	}
+}
+
+// When pinned driveContainers fails because of a pinned driveCores, the refusal names driveCores: 6 x 615 GiB
+// containers cannot hold the 2 x 384 GiB virtual drives that 2 cores need.
+func Test_PinnedDriveContainers_RefusalNamesDriveCores(t *testing.T) {
+	plan := planCap(DesiredCapacity{TlcRawGiB: 3686, DriveContainers: 6, DriveCores: 2}, testScheme(), nil, nodes(6, 10*tib, 0, 64, "n"), testCons())
+	r := plan.Infeasibility
+	if r == nil || r.Binding != "driveCores" || !strings.Contains(r.Reason, "615 GiB TLC + 0 GiB QLC and 2 drive cores") {
+		t.Fatalf("want a driveCores refusal naming the 615 GiB container, got %+v", r)
+	}
+
+	// The same when QLC fills the pin and only TLC is left below minFdNum.
+	inv := append(nodes(6, 10*tib, 0, 64, "t"), nodes(12, 0, 100*tib, 64, "q")...)
+	plan = planCap(DesiredCapacity{TlcRawGiB: 3600, QlcRawGiB: 120 * tib, DriveContainers: 12, DriveCores: 2}, testScheme(), nil, inv, testCons())
+	if r = plan.Infeasibility; r == nil || r.Binding != "driveCores" || !strings.Contains(r.Reason, "gives TLC only 0 failure domains") {
+		t.Fatalf("want TLC's minFdNum refusal with binding driveCores, got %+v", r)
 	}
 }
 
@@ -3698,6 +4369,18 @@ func TestPlanCapacity_MaxCoresPerContainer_DerivedCoresAboveLimit_Infeasible(t *
 	}
 }
 
+// A pinned driveCores above the limit is fixed only by lowering it: more containers or less capacity
+// leave the pin as it is.
+func Test_DriveCoresFor_PinnedAboveLimitFixesLowerIt(t *testing.T) {
+	cons := testCons()
+	cons.MaxCoresPerContainer = 2
+	_, _, reason, fixes := driveCoresFor(1024, 0, 3, cons)
+	if !strings.Contains(reason, "driveCores=3 is above the 2-core per-container limit") ||
+		len(fixes) != 1 || !strings.Contains(fixes[0], "lower driveCores to <=2") {
+		t.Fatalf("reason %q, fixes %q", reason, fixes)
+	}
+}
+
 // orderFitNodesByFreshFD ordering. AUTO mode throughout (fdOf is identity), so these isolate node
 // selection from FD-spread grouping.
 
@@ -3857,5 +4540,80 @@ func Test_Combined_DriveCoresPinned_DriveCountShortfall(t *testing.T) {
 	}
 	if len(r.Fixes) != 2 || !strings.Contains(r.Fixes[0], "lower driveCores") || !strings.Contains(r.Fixes[1], "raise clusterCapacity") {
 		t.Fatalf("unexpected fixes: %q", r.Fixes)
+	}
+}
+
+// Grow: 1200 GiB needs 1 core, but these containers already run 6; the operator never lowers cores, so the
+// plan keeps 6 (the CLI, the ClusterCapacityPlanned event and compute sizing all read it).
+func Test_Grow_NewCoresNeverBelowCurrent(t *testing.T) {
+	s := testScheme()
+	var existing []ExistingContainer
+	for i := 1; i <= 6; i++ {
+		n := "n" + itoa(i)
+		existing = append(existing, ExistingContainer{Name: "c" + itoa(i), Node: n, FDValue: n, TlcGiB: 1000, NumCores: 6})
+	}
+	plan := planCap(DesiredCapacity{TlcRawGiB: 6 * 1200}, s, existing, nodes(6, 10*tib, 0, 64, "n"), testCons())
+	if plan.Infeasible != "" || len(plan.Grow) != 6 {
+		t.Fatalf("want 6 grows, got %d (infeasible: %s)", len(plan.Grow), plan.Infeasible)
+	}
+	for _, g := range plan.Grow {
+		if g.NewCores != 6 {
+			t.Fatalf("want 6 cores kept on grow, got %+v", g)
+		}
+	}
+}
+
+// A pool MinChunk keeps on fewer than minFdNum FDs says so even when the other pool reaches the pinned count.
+func Test_DriveContainers_PoolBelowMinFdNamesMinChunk(t *testing.T) {
+	s := testScheme()
+	plan := planCap(DesiredCapacity{TlcRawGiB: 1500, QlcRawGiB: 6 * 50000, DriveContainers: 6}, s, nil, nodes(8, 10*tib, 100*tib, 64, "n"), testCons())
+	if !strings.Contains(plan.Infeasible, "gives TLC only") || !strings.Contains(plan.Infeasible, "below the 384 GiB minimum virtual drive") {
+		t.Fatalf("want the TLC pool's MinChunk limit named, got %q", plan.Infeasible)
+	}
+}
+
+// A pinned FD that already holds its share is not grown, even when its hosts hold it unevenly.
+func Test_DriveContainers_Pinned_FdAtShareNotGrown(t *testing.T) {
+	s := testScheme()
+	var existing []ExistingContainer
+	var inv []NodeCapacity
+	for i := 1; i <= 6; i++ {
+		fd := "f" + itoa(i)
+		a, b := 1000, 3000 // 4,000 GiB, the share, held as 1,000 + 3,000
+		if i == 6 {
+			a, b = 1500, 1500 // 1,000 GiB short
+		}
+		for j, held := range []int{a, b} {
+			n := node(fd+"h"+itoa(j), 10*tib, 0, 64)
+			n.FDValue = fd
+			inv = append(inv, n)
+			existing = append(existing, ExistingContainer{Name: n.NodeName, Node: n.NodeName, FDValue: fd, TlcGiB: held, NumCores: 1})
+		}
+	}
+	plan := planCap(DesiredCapacity{TlcRawGiB: 6 * 4000, DriveContainers: 6}, s, existing, inv, testCons())
+	if plan.Infeasible != "" {
+		t.Fatalf("want feasible, got %q", plan.Infeasible)
+	}
+	for _, g := range plan.Grow {
+		if !strings.HasPrefix(g.Name, "f6") {
+			t.Fatalf("want only f6 grown, got %+v", plan.Grow)
+		}
+	}
+}
+
+// Pinned FDs just within the deadband of their share are still grown when the pool as a whole is short.
+func Test_DriveContainers_Pinned_FdsNearShareGrownWhenPoolShort(t *testing.T) {
+	s := testScheme()
+	cons := testCons()
+	cons.CapacityDeadbandFraction = 0.05
+	inv := nodes(6, 10*tib, 0, 64, "n")
+	var existing []ExistingContainer
+	for i := range inv {
+		existing = append(existing, ExistingContainer{Name: "c" + itoa(i+1), Node: inv[i].NodeName, FDValue: inv[i].NodeName, TlcGiB: 3800, NumCores: 1})
+	}
+	// Share 4,001 GiB: each FD is 201 GiB (within 5%) short, the pool 1,206 GiB (beyond 5%).
+	plan := planCap(DesiredCapacity{TlcRawGiB: 24006, DriveContainers: 6}, s, existing, inv, cons)
+	if plan.Infeasible != "" || len(plan.Grow) != 6 {
+		t.Fatalf("want 6 grows, got infeasible=%q grow=%+v", plan.Infeasible, plan.Grow)
 	}
 }
