@@ -105,6 +105,10 @@ type CapacityConstraints struct {
 	// FullPcpusOnly to project physical CPU (see cpuModel in cpu.go). Empty resolves to dedicated_ht on
 	// HT nodes, where a data core costs 2 physical CPUs.
 	CpuPolicy weka.CpuPolicy
+
+	// fitBySummedRoom fits an FD by its hosts' summed room instead of each host's even share; placement
+	// then rolls back an FD whose hosts cannot split it. Set only by PlanCapacity's fallback.
+	fitBySummedRoom bool
 }
 
 // ExistingContainer is the planner's view of one of THIS cluster's healthy drive containers.
@@ -369,6 +373,30 @@ func (ns *nodeState) reserveCores(cores int, cons *CapacityConstraints) bool {
 // fewer cores, and a pool may land on other hosts), so the plan is retried with a raised floor; with no
 // passing count the first plan and its message are returned.
 func PlanCapacity(
+	desired DesiredCapacity,
+	scheme ProtectionScheme,
+	existingDrives []ExistingContainer,
+	existingCompute []ExistingComputeContainer,
+	inventory []NodeCapacity,
+	computeNodes map[string]bool,
+	cons *CapacityConstraints,
+) CapacityPlan {
+	plan := planWithRetry(desired, scheme, existingDrives, existingCompute, inventory, computeNodes, cons)
+	if plan.Infeasible == "" {
+		return plan
+	}
+	// An FD whose hosts cannot split its share evenly is never chosen above. Choosing it by summed room
+	// and rolling it back can still work: the other FDs may cover the target within the deadband.
+	summed := *cons
+	summed.fitBySummedRoom = true
+	if alt := planWithRetry(desired, scheme, existingDrives, existingCompute, inventory, computeNodes, &summed); alt.Infeasible == "" {
+		return alt
+	}
+	return plan
+}
+
+// planWithRetry is planCapacity with the raised-floor retry PlanCapacity describes.
+func planWithRetry(
 	desired DesiredCapacity,
 	scheme ProtectionScheme,
 	existingDrives []ExistingContainer,
@@ -1217,15 +1245,23 @@ func planPoolFreshUniform(
 	// Co-location bias: prefer nodes already carrying a freshly-planned OTHER-pool container (mixed drive
 	// container), splitting only when no co-located node can hold this pool's even share.
 	preferNodes := otherPoolPreferNodes(p, newByNode)
+	fit := newFdFit(p, cons, existingDrives, newByNode)
 	candidates := orderFreshFdGroups(p, states, freshExclusion(existingDrives, p, cons), cons)
-	chosen, T, ok := selectUniform(desiredRaw, minFd, candidates, preferNodes, cons)
+	chosen, T, ok := selectUniform(desiredRaw, minFd, candidates, preferNodes, cons, fit)
 	if !ok {
 		if !isFallback {
 			poolUsed := freshExclusion(existingDrives, p, cons)
-			msg, binding, shortfall := uniformInfeasibleMsg(p, desiredRaw, minFd, candidates, states, poolUsed, cons)
+			msg, binding, shortfall := uniformInfeasibleMsg(p, desiredRaw, minFd, candidates, states, poolUsed, cons, fit)
 			fixes := fixesCapacity(p, cons.AllowInPlaceGrowth)
-			if binding == "failure domains" {
+			switch {
+			case binding == "failure domains":
 				fixes = fixesFailureDomains(p, minFd)
+			case shortfall == 0:
+				// A host's even share is below MinChunk: more drive room does not help, a larger share does.
+				fixes = []string{
+					fmt.Sprintf("raise clusterCapacity so each host's even share is at least %d GiB", cons.MinChunkSizeGiB),
+					"or use failure domains with fewer hosts",
+				}
 			}
 			setInfeasible(plan, &InfeasibilityReport{
 				Reason:        msg,
@@ -1352,7 +1388,8 @@ func fillPinned(
 			}
 		}
 	}
-	chosen = append(chosen, takeFreshAtLevel(fresh, len(fresh), share)...)
+	fit := newFdFit(p, cons, existingDrives, newByNode)
+	chosen = append(chosen, takeFreshAtLevel(fresh, len(fresh), share, fit)...)
 	placeUniform(p, share, chosen, existingDrives, cons, growFor, newByNode, newFor)
 }
 
@@ -1449,6 +1486,7 @@ func planPoolUniformIncrease(
 
 	// Fresh candidate FDs (not hosting pool p, headroom >= MinChunk), best-headroom first. With in-place
 	// growth off, freshExclusion bars every occupied node, so no different-pool node can convert to mixed.
+	fit := newFdFit(p, cons, existingDrives, newByNode)
 	freshGroups := orderFreshFdGroups(p, states, freshExclusion(existingDrives, p, cons), cons)
 	// Co-location bias: float FDs already carrying a freshly-planned other-pool container to the front
 	// (order-only; an under-capacity co-located node still falls back to a split via the level filter).
@@ -1456,7 +1494,7 @@ func planPoolUniformIncrease(
 	freshCountAtLeast := func(L int) int {
 		n := 0
 		for _, g := range freshGroups {
-			if g.headroom >= L {
+			if fit.canTake(g, L) {
 				n++
 			}
 		}
@@ -1519,7 +1557,7 @@ func planPoolUniformIncrease(
 
 	// freshChosen returns the first k fresh candidate FDs able to host `level`.
 	freshChosen := func(k, level int) []*fdGroup {
-		return takeFreshAtLevel(freshGroups, k, level)
+		return takeFreshAtLevel(freshGroups, k, level, fit)
 	}
 
 	// finalizeFeasibility verifies what placeUniform ACTUALLY placed (it may roll back an FD whose hosts
@@ -1696,32 +1734,28 @@ func planPoolUniformIncrease(
 	}
 }
 
-// selectUniform picks the smallest N >= minFd (greenfield pool) such that the N highest-headroom candidate
-// FDs (headroom-desc, per orderFreshFdGroups) each clear T = ceil(desiredRaw/N); ok=false when N runs out.
+// selectUniform picks the smallest N >= minFd (greenfield pool) such that N candidate FDs (headroom-desc,
+// per orderFreshFdGroups) can each take T = ceil(desiredRaw/N) as placeUniform would split it; ok=false
+// when N runs out.
 // preferNodes (may be nil) biases selection toward FDs already carrying a freshly-planned OTHER-pool
 // container, so both pools can share a node — see pickPreferringColocated.
-func selectUniform(desiredRaw, minFd int, candidates []*fdGroup, preferNodes map[string]struct{}, cons *CapacityConstraints) (chosen []*fdGroup, target int, ok bool) {
+func selectUniform(desiredRaw, minFd int, candidates []*fdGroup, preferNodes map[string]struct{}, cons *CapacityConstraints, fit *fdFit) (chosen []*fdGroup, target int, ok bool) {
 	for N := max(minFd, 1); N <= len(candidates); N++ {
 		target = max(cons.MinChunkSizeGiB, util.CeilDiv(desiredRaw, N))
-		fits := true
-		for i := 0; i < N; i++ {
-			if candidates[i].headroom < target {
-				fits = false
-				break
-			}
-		}
-		if !fits {
-			continue
+		if cons.fitBySummedRoom && slices.ContainsFunc(candidates[:N], func(g *fdGroup) bool { return g.headroom < target }) {
+			continue // by summed room, the first N candidates must all hold target
 		}
 		// Same N/target as a plain top-N pick; only WHICH N FDs get filled flips toward co-located ones.
-		return pickPreferringColocated(candidates, N, target, preferNodes), target, true
+		if picked := pickPreferringColocated(candidates, N, target, preferNodes, fit); len(picked) == N {
+			return picked, target, true
+		}
 	}
 	return nil, 0, false
 }
 
-// pickPreferringColocated picks N FDs (headroom >= target) from the headroom-desc candidates, taking
+// pickPreferringColocated picks N FDs able to take target (fdFit) from the headroom-desc candidates, taking
 // co-located ones (member node in preferNodes) first, preserving headroom-desc order within each tier.
-func pickPreferringColocated(candidates []*fdGroup, n, target int, preferNodes map[string]struct{}) []*fdGroup {
+func pickPreferringColocated(candidates []*fdGroup, n, target int, preferNodes map[string]struct{}, fit *fdFit) []*fdGroup {
 	colocated := func(g *fdGroup) bool {
 		for _, ns := range g.nodes {
 			if _, ok := preferNodes[ns.nc.NodeName]; ok {
@@ -1736,7 +1770,7 @@ func pickPreferringColocated(candidates []*fdGroup, n, target int, preferNodes m
 			if len(out) >= n {
 				return out
 			}
-			if g.headroom >= target && colocated(g) == wantColocated {
+			if colocated(g) == wantColocated && fit.canTake(g, target) {
 				out = append(out, g)
 			}
 		}
@@ -1746,7 +1780,7 @@ func pickPreferringColocated(candidates []*fdGroup, n, target int, preferNodes m
 
 // uniformInfeasibleMsg explains why no uniform tiling fits, reporting the per-FD share at the largest
 // (most forgiving) N and the smallest candidate FD headroom that falls short of it.
-func uniformInfeasibleMsg(p poolKind, desiredRaw, minFd int, candidates []*fdGroup, states map[string]*nodeState, poolUsed map[string]struct{}, cons *CapacityConstraints) (msg, binding string, shortfallGiB int) {
+func uniformInfeasibleMsg(p poolKind, desiredRaw, minFd int, candidates []*fdGroup, states map[string]*nodeState, poolUsed map[string]struct{}, cons *CapacityConstraints, fit *fdFit) (msg, binding string, shortfallGiB int) {
 	if len(candidates) < minFd {
 		msg = fmt.Sprintf(
 			"%s: only %d of %d required failure domains have capacity (need at least stripeWidth+redundancyLevel+hotSpare)",
@@ -1759,7 +1793,33 @@ func uniformInfeasibleMsg(p poolKind, desiredRaw, minFd int, candidates []*fdGro
 	// At the largest N (all candidates) the per-FD share is smallest; even that doesn't fit.
 	N := len(candidates)
 	T := max(cons.MinChunkSizeGiB, util.CeilDiv(desiredRaw, N))
-	smallest := candidates[N-1].headroom
+	// Only FDs that cannot take T are reported; their summed room charges a new container's base even on a
+	// host that grows one, so an FD that fits may still sum below T.
+	smallest := math.MaxInt
+	for _, g := range candidates {
+		if !fit.canTake(g, T) {
+			smallest = min(smallest, g.headroom)
+		}
+	}
+	if smallest >= T {
+		// Every FD holds T in total, so a multi-host FD fails on its even split across hosts.
+		for _, g := range candidates {
+			node, need, room := fit.shortHost(g, T)
+			if node == "" {
+				continue
+			}
+			msg = fmt.Sprintf(
+				"%s: cannot place %d GiB uniformly across %d failure domains — failure domain %s splits its %d GiB share evenly across its hosts, and host %s",
+				p, desiredRaw, N, g.nodes[0].nc.FDValue, T, node)
+			if need > room {
+				msg += fmt.Sprintf(" needs %d GiB but can add %d GiB; add capacity or lower clusterCapacity", need, room)
+				return msg, "drive capacity", need - room
+			}
+			msg += fmt.Sprintf(" would get %d GiB, below the %d GiB minimum for a new drive container; raise clusterCapacity or use failure domains with fewer hosts",
+				need, cons.MinChunkSizeGiB)
+			return msg, "drive capacity", 0
+		}
+	}
 	msg = fmt.Sprintf(
 		"%s: cannot place %d GiB uniformly across %d failure domains — the smallest usable FD holds %d GiB, below the %d GiB per-FD share; add capacity or lower clusterCapacity",
 		p, desiredRaw, N, smallest, T)
@@ -1870,6 +1930,81 @@ func sortNodesByHeadroomDesc(nodes []*nodeState, p poolKind, cons *CapacityConst
 	})
 }
 
+// existingDriveByNode maps each node to its existing scheduled drive container; such a node grows in place
+// instead of creating a new container.
+func existingDriveByNode(existingDrives []ExistingContainer) map[string]ExistingContainer {
+	out := map[string]ExistingContainer{}
+	for i := range existingDrives {
+		c := existingDrives[i]
+		if c.Node != "" && !c.Unscheduled {
+			out[c.Node] = c
+		}
+	}
+	return out
+}
+
+// createRoom is the room and minimum chunk for CREATING pool p capacity on ns, and whether it charges the
+// base memory of a new container (not when this plan already creates one there).
+func createRoom(ns *nodeState, p poolKind, cons *CapacityConstraints, newByNode map[string]*NewContainer) (room, minAdd int, includeBase bool) {
+	nn, planned := newByNode[ns.nc.NodeName]
+	includeBase = !planned
+	minAdd = cons.MinChunkSizeGiB
+	if planned && poolCapNew(nn, p) > 0 {
+		minAdd = 1 // top-up to an already-created this-pool container may be small
+	}
+	return ns.nodeHeadroom(p, cons, includeBase), minAdd, includeBase
+}
+
+// fdFit answers whether an FD can take a level the way placeUniform would split and place it.
+type fdFit struct {
+	p              poolKind
+	cons           *CapacityConstraints
+	existingOnNode map[string]ExistingContainer
+	newByNode      map[string]*NewContainer
+}
+
+func newFdFit(p poolKind, cons *CapacityConstraints, existingDrives []ExistingContainer, newByNode map[string]*NewContainer) *fdFit {
+	return &fdFit{p: p, cons: cons, existingOnNode: existingDriveByNode(existingDrives), newByNode: newByNode}
+}
+
+// canTake reports whether every host of g can hold its even share of level; placeUniform rolls the FD back
+// when any host falls short, so summed headroom is not enough.
+func (f *fdFit) canTake(g *fdGroup, level int) bool {
+	if f.cons.fitBySummedRoom {
+		return g.headroom >= level
+	}
+	node, _, _ := f.shortHost(g, level)
+	return len(g.nodes) > 0 && node == ""
+}
+
+// shortHost returns the first host of g that cannot hold its even share of level, with the capacity it
+// needs and the room it has; "" when every host fits.
+func (f *fdFit) shortHost(g *fdGroup, level int) (node string, need, room int) {
+	n := len(g.nodes)
+	for i, ns := range g.nodes {
+		share := level / n
+		if i < level%n {
+			share++
+		}
+		if share == 0 {
+			continue
+		}
+		if ec, ok := f.existingOnNode[ns.nc.NodeName]; ok {
+			need, room = share-poolCap(&ec, f.p), ns.nodeHeadroom(f.p, f.cons, false)
+			if need > room {
+				return ns.nc.NodeName, need, room
+			}
+			continue
+		}
+		var minAdd int
+		room, minAdd, _ = createRoom(ns, f.p, f.cons, f.newByNode)
+		if room < share || share < minAdd {
+			return ns.nc.NodeName, share, room
+		}
+	}
+	return "", 0, 0
+}
+
 // placeUniform is the ONE placement primitive: makes each chosen FD hold exactly `T` of pool p, split
 // EVENLY across the FD's member hosts. Per host: an existing container is GROWN (cross-pool conversion or
 // same-pool top-up); otherwise a new one is CREATED (MinChunk floor, base memory charged once). An FD that
@@ -1885,18 +2020,7 @@ func placeUniform(
 	newFor func(node, fd string) *NewContainer,
 ) {
 	// A node carrying any existing drive container grows in place; one without creates a new container.
-	existingOnNode := map[string]ExistingContainer{}
-	for i := range existingDrives {
-		c := existingDrives[i]
-		if c.Node != "" && !c.Unscheduled {
-			existingOnNode[c.Node] = c
-		}
-	}
-	existedNode := func(node string) bool { _, ok := newByNode[node]; return ok }
-	hasNew := func(node string) bool {
-		nn, ok := newByNode[node]
-		return ok && poolCapNew(nn, p) > 0
-	}
+	existingOnNode := existingDriveByNode(existingDrives)
 
 	for _, g := range chosen {
 		if len(g.nodes) == 0 {
@@ -1951,14 +2075,9 @@ func placeUniform(
 				continue
 			}
 			// CREATE path.
-			includeBase := !existedNode(node)
-			room := ns.nodeHeadroom(p, cons, includeBase)
+			room, minAdd, includeBase := createRoom(ns, p, cons, newByNode)
 			if room <= 0 {
 				continue
-			}
-			minAdd := cons.MinChunkSizeGiB
-			if hasNew(node) {
-				minAdd = 1 // top-up to an already-created this-pool container may be small
 			}
 			add := min(need, room)
 			if add < minAdd {
@@ -1977,8 +2096,12 @@ func placeUniform(
 					ns := m.ns
 					ns.unconsume(p, m.add, cons, false)
 				} else {
-					addPoolNew(newFor(m.ns.nc.NodeName, fdValue), p, -m.add)
+					node := m.ns.nc.NodeName
+					addPoolNew(newFor(node, fdValue), p, -m.add)
 					m.ns.unconsume(p, m.add, cons, m.inc)
+					if n := newByNode[node]; n.TlcGiB == 0 && n.QlcGiB == 0 {
+						delete(newByNode, node) // nothing left to create there
+					}
 				}
 			}
 		}
@@ -2097,14 +2220,14 @@ type fdGroup struct {
 
 // takeFreshAtLevel returns up to k fresh candidate FDs that can host `level`, co-located FDs first (each
 // tier headroom-desc).
-func takeFreshAtLevel(fresh []*fdGroup, k, level int) []*fdGroup {
+func takeFreshAtLevel(fresh []*fdGroup, k, level int, fit *fdFit) []*fdGroup {
 	out := make([]*fdGroup, 0, k)
 	for _, wantColocated := range []bool{true, false} {
 		for _, g := range fresh {
 			if len(out) >= k {
 				return out
 			}
-			if g.headroom >= level && g.colocated == wantColocated {
+			if g.colocated == wantColocated && fit.canTake(g, level) {
 				out = append(out, g)
 			}
 		}
