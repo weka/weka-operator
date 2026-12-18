@@ -242,7 +242,10 @@ expressed with two primitives:
 - **`placeUniform`** makes each chosen FD hold **exactly `T`**, split evenly across the FD's member
   hosts. Per host it **grows** the existing container (same-pool top-up, or cross-pool TLC→mixed
   conversion) or **creates** a new one. An FD that cannot reach `T` is rolled back and skipped — never
-  left sub-`T`.
+  left sub-`T`. A candidate FD counts only if every member host can hold its even share of `T`; a
+  multi-host FD's total free space is not enough. When that refuses the plan, it is planned once more
+  counting each FD by its hosts' total free space: an FD that cannot split `T` is rolled back, and the
+  plan is used if the other FDs still cover the target within `capacityDeadbandFraction`.
 
 ```
 planPool(pool, desiredRaw, inventory):                 # pool is TLC or QLC, planned independently
