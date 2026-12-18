@@ -334,7 +334,9 @@ kubectl get wekamanualoperation migrate-tenant1-drive-sharing -n weka-operator-s
 - **`blockedSince`** (per container) / top-level **`blockedSince`** — stamped the same way as
   [rotate-ssdproxy's two `blockedSince` fields](rotate-ssdproxy.md#reading-statusresult): one for a
   container parked before its turn, one for the campaign parking before any container is even
-  picked (double-run, spec flip not applied yet, policy guard, capacity sanity).
+  picked (double-run, spec flip not applied yet, policy guard, capacity sanity). Either one times
+  the whole blocked span: it is not reset when the block reason changes, only when the container
+  (or campaign) gets past the block.
 - **`err`** — campaign-level, **terminal**: `status.status` becomes `Failed`. In v1 this fires only
   for a malformed `payload.cluster` reference; every other block is a park, not a failure.
 

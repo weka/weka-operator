@@ -851,7 +851,8 @@ See [Scheduling](migrate-to-ssdproxy-v2.md#placement-while-versions-are-mixed).
 ## Migrating an existing full-drives cluster
 
 Full-drives discovery skips drives signed for ssdproxy. Entries already present in `weka.io/weka-full-drives` are never
-removed by re-discovery: block the drive ([Block Drives](block-drives.md)) or clear the annotation and re-sign.
+removed by re-discovery: block the drive ([Block Drives](block-drives.md)), clear the annotation and re-sign, or
+sign the drive shared, which drops it from `weka.io/weka-full-drives`.
 
 A `WekaCluster` currently running in exclusive full-drives mode can be moved onto drive sharing
 **in place** — no rebuild from external object storage — by draining and re-signing one drive
