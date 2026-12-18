@@ -27,6 +27,13 @@ campaign for one cluster, not a recurring `WekaPolicy`.
   currently provisioned.** Undersizing the sharing-mode fields below is caught before anything is
   touched (see [capacity sanity](#what-each-run-does)), but only if it isn't below what's actually
   in use today.
+- **An explicit `driveTypesRatio` with `containerCapacity`, and shared drives of every type it
+  asks for on each node.** The campaign re-signs as shared only the drives of the container it
+  migrates. Without a ratio, replacements would take the chart default split (TLC 1 : QLC 10), so
+  the start check refuses it; use `{tlc: 1, qlc: 0}` for TLC-only nodes. If the ratio includes QLC
+  and the migrated drives are all TLC, sign the node's free QLC drives as shared yourself before
+  migrating, with a `sign-drives` `WekaManualOperation` (`type: device-serials`, `shared: true`).
+  Each type's share must also reach the allocator's per-core minimum (drive cores × 384 GiB).
 
 ## Procedure
 
@@ -56,6 +63,9 @@ spec:
   dynamicTemplate:
     # numDrives: 6             # removed — exclusive sizing field
     containerCapacity: 15360   # added — GiB per drive container (or numDrives + driveCapacity, see cluster-capacity.md)
+    driveTypesRatio:           # required with containerCapacity — see Prerequisites
+      tlc: 1
+      qlc: 0
 ```
 
 Without the annotation, this edit is **rejected** by the admission validator: switching a cluster's
@@ -94,7 +104,7 @@ spec:
 | `nodeSelector` | `{}` (all) | Restrict the campaign to this cluster's drive containers on nodes matching these labels. The campaign still removes the migration annotation when it finishes; re-apply it before migrating the remaining nodes (see [What each run does](#what-each-run-does), step 8). |
 | `paused` | `false` | Stop starting the next container. A container already `InFlight` finishes. |
 | `signOptions` | `{}` | Passed through to the child sign-drives operation for the shared re-sign. `allowEraseWekaPartitions` is forced `true` regardless of what's set here — the exclusive signature on these drives must be erased for the shared sign to take. |
-| `driveTypeOverrides` | unset | Passed through to the child sign-drives operation; see [Drive type overrides](drive-signing.md#drive-type-overrides-tlcqlc-shared-mode-only). |
+| `driveTypeOverrides` | unset | Passed through to the child sign-drives operation; see [Drive type overrides](drive-signing.md#drive-type-overrides-tlcqlc-shared-mode-only). The child sign signs only the migrated container's own drives, but the rules are stored on the node and apply to all its shared drives, other tenants' included. Other drives on the node are signed by a separate `sign-drives` operation (see [Prerequisites](#prerequisites)). |
 
 ### 4. Watch it run
 
@@ -119,6 +129,9 @@ See [After migration](#after-migration): create the shared `sign-drives` policy,
    (`containerCapacity`/`driveCapacity` set) with `weka.io/sizing-mode-migration: "drive-sharing"`
    still on it. If not, the campaign parks with a reason telling you to apply
    [step 2 of the procedure](#2-flip-the-wekaclusters-sizing-fields-with-the-migration-annotation).
+   With `containerCapacity`, it also parks, before the first drain only, when `driveTypesRatio` is
+   unset or the TLC or QLC share is below the drive cores (`driveCores`, or the cores derived from
+   the capacity) × 384 GiB; the reason names the field or the type and the GiB needed.
 4. **Discover exclusive drive containers** — every drive-mode `WekaContainer` of this cluster that
    is not already drive-sharing. Containers matching `nodeSelector` are queued `Pending`; those
    already drive-sharing are `Skipped`. A container whose node can't be resolved parks the campaign.
@@ -248,6 +261,12 @@ shared capacity the replacement can land elsewhere; such a container is accepted
 created after this container's turn started, and a `DriveSharingMigrationReplacementElsewhere`
 Warning names both nodes. The drained node's freed capacity then stays available to other tenants.
 An unscheduled container is never adopted.
+
+If no replacement can be placed because the drained node offers less shared TLC or QLC capacity
+(the node's allocatable `weka.io/shared-drives-capacity` / `weka.io/shared-drives-capacity-qlc`)
+than the cluster's `containerCapacity` split asks for, the park reason names the type, what the
+node offers and what is needed. Sign the node's free drives of that type as shared (see
+[Prerequisites](#prerequisites)); the campaign resumes on its own once the replacement runs.
 
 `paused: true` stops a **new** container from starting at the end of this sub-phase; a container
 already partway through its own five sub-phases keeps going to `Done`.
@@ -407,5 +426,8 @@ A cluster migrated this way can later move again, from `containerCapacity`/`driv
   directly.** Land on drive-sharing first, then use the existing
   [drive-sharing → clusterCapacity](../deployment/cluster-capacity.md#migrating-from-containercapacity)
   migration afterward if you want `clusterCapacity`.
+- **A replacement keeps the sizing it was created with.** Editing `containerCapacity` or
+  `driveTypesRatio` while a replacement is Pending does not resize it: plain-delete the Pending
+  replacement so it is recreated with the new sizing, or fix the node's shared drives instead.
 - **One `WekaCluster` per campaign.** A fleet with several full-drives tenants on the same shared
   nodes runs this once per tenant, in sequence — see [After migration](#after-migration).

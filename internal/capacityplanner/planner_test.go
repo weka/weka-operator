@@ -3852,7 +3852,7 @@ func Test_Combined_DriveCoresPinned_DriveCountShortfall(t *testing.T) {
 	cons.EnforceMinDrivesPerTypePerCore = false
 	plan := planCap(DesiredCapacity{TlcRawGiB: 6 * 500, QlcRawGiB: 6 * 700, DriveCores: 3}, testScheme(), nil, nodes(6, 10*tib, 100*tib, 64, "n"), cons)
 	r := plan.Infeasibility
-	if r == nil || r.Binding != "driveCores" || !strings.Contains(r.Reason, "it needs 3 virtual drives of 384 GiB each, but its TLC and QLC split into only 2") {
+	if r == nil || r.Binding != "driveCores" || !strings.Contains(r.Reason, "it needs 3 virtual drives of 384 GiB each, at least one of each type it holds, but its TLC and QLC split into") {
 		t.Fatalf("want a drive-count shortfall bound by driveCores, got %+v", r)
 	}
 	if len(r.Fixes) != 2 || !strings.Contains(r.Fixes[0], "lower driveCores") || !strings.Contains(r.Fixes[1], "raise clusterCapacity") {
