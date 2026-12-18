@@ -722,6 +722,7 @@ type WekaService interface {
 	EmitCustomEvent(ctx context.Context, msg, k8sVersion string) error
 	ListDrives(ctx context.Context, listOptions DriveListOptions) ([]weka.Drive, error)
 	ListContainerDrives(ctx context.Context, containerId int) ([]weka.Drive, error)
+	ListClusterDrives(ctx context.Context) ([]ClusterDrive, error)
 	DeactivateContainer(ctx context.Context, containerId int) error
 	ActivateContainer(ctx context.Context, containerId int) error
 	SupportsFlag(ctx context.Context, command, flagName string) bool
@@ -2047,6 +2048,34 @@ func (c *CliWekaService) ListContainerDrives(ctx context.Context, containerId in
 	}
 
 	return drives, nil
+}
+
+// ClusterDrive is the part of a `weka cluster drive --json` entry that ties a drive's size to its
+// owner. The legacy CLI names the owner "host_id": "HostId<13>", wekactl a plain "container": 13, and a
+// drive attached to no container has neither. Container is a pointer because 0 is a valid id.
+type ClusterDrive struct {
+	SizeBytes int64  `json:"size_bytes"`
+	Container *int   `json:"container"`
+	HostId    string `json:"host_id"`
+}
+
+// OwnerContainerId returns the weka container the drive is attached to, and false when it has none.
+func (d ClusterDrive) OwnerContainerId() (id int, attached bool, err error) {
+	if d.Container != nil {
+		return *d.Container, true, nil
+	}
+	if d.HostId == "" {
+		return 0, false, nil
+	}
+	id, err = domain.HostIdToContainerId(d.HostId)
+	return id, err == nil, err
+}
+
+// ListClusterDrives lists every drive of the cluster in one call.
+func (c *CliWekaService) ListClusterDrives(ctx context.Context) ([]ClusterDrive, error) {
+	var drives []ClusterDrive
+	err := c.RunJsonCmd(ctx, []string{"wekaauthcli", "cluster", "drive", "--json"}, "ListClusterDrives", &drives)
+	return drives, err
 }
 
 func (c *CliWekaService) GetClusterDrive(ctx context.Context, driveUuid string) (*weka.Drive, error) {
