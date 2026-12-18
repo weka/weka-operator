@@ -1,6 +1,7 @@
 package capacityplanner
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -364,7 +365,10 @@ func (ns *nodeState) reserveCores(cores int, cons *CapacityConstraints) bool {
 }
 
 // PlanCapacity computes the grow/create plan for both pools. It never shrinks or deletes; a pool whose
-// desired is below current yields a ShrinkEvents message only.
+// desired is below current yields a ShrinkEvents message only. When a planned container is refused (the
+// per-type minimum, its cores, or its node), a larger failure-domain count may pass (smaller containers need
+// fewer cores, and a pool may land on other hosts), so the plan is retried with a raised floor; with no
+// passing count the first plan and its message are returned.
 func PlanCapacity(
 	desired DesiredCapacity,
 	scheme ProtectionScheme,
@@ -374,21 +378,62 @@ func PlanCapacity(
 	computeNodes map[string]bool,
 	cons *CapacityConstraints,
 ) CapacityPlan {
-	plan := CapacityPlan{}
-
-	minSW, minRL, minHS := MinProtectionFloor(cons.AllowSingleParity)
-	if scheme.StripeWidth < minSW || scheme.RedundancyLevel < minRL || scheme.HotSpare < minHS {
-		setInfeasible(&plan, &InfeasibilityReport{
-			Reason: fmt.Sprintf("clusterCapacity requires stripeWidth>=%d, redundancyLevel>=%d, hotSpare>=%d (got sw=%d rl=%d hs=%d)",
-				minSW, minRL, minHS, scheme.StripeWidth, scheme.RedundancyLevel, scheme.HotSpare),
-			Binding: "protection",
-			Fixes:   fixesProtection(minSW, minRL, minHS),
-		})
-		return plan
+	first, short := planCapacity(desired, scheme, existingDrives, existingCompute, inventory, computeNodes, cons, 0, 0)
+	// More failure domains never bring a pinned driveCores under the per-container limit.
+	if short == "" || desired.DriveContainers > 0 ||
+		(cons.MaxCoresPerContainer > 0 && desired.DriveCores > cons.MaxCoresPerContainer) {
+		return first
 	}
+	// Spreading the other pool shrinks the containers' cores; spreading the short type as well can also
+	// drop one of its own cores; and where the other pool can't spread, the short one alone may still. So for
+	// a container short of one type the other pool's floor is raised first, then both, then the short pool's
+	// alone; for "total", "drives" and "cores", both, then each pool alone. A raised floor can also move a
+	// pool onto other hosts. The retry stops at three times minFdNum: every floor is a whole plan,
+	// and on a large cluster planning every one takes seconds on each reconcile of an infeasible plan.
+	states := newNodeStates(inventory)
+	placeable := map[poolKind]int{
+		poolTLC: poolPlaceableFds(poolTLC, existingDrives, states, cons),
+		poolQLC: poolPlaceableFds(poolQLC, existingDrives, states, cons),
+	}
+	sets := [][]poolKind{{poolTLC, poolQLC}, {poolTLC}, {poolQLC}}
+	for _, p := range []poolKind{poolTLC, poolQLC} {
+		if short == p.String() {
+			sets = [][]poolKind{{otherPool(p)}, {poolTLC, poolQLC}, {p}}
+		}
+	}
+	// Floors are capped per pool as planCapacity caps them; a pair already planned, the first plan's
+	// included, would repeat that plan.
 	minFd := scheme.MinFdNum()
+	tried := map[[2]int]bool{{minFd, minFd}: true}
+	for _, set := range sets {
+		// A pool with no target places nothing, so raising it only repeats the plan.
+		raise := map[poolKind]bool{
+			poolTLC: desired.TlcRawGiB > 0 && slices.Contains(set, poolTLC),
+			poolQLC: desired.QlcRawGiB > 0 && slices.Contains(set, poolQLC),
+		}
+		for floor := minFd + 1; floor <= 3*minFd; floor++ {
+			tlcFloor, qlcFloor := 0, 0
+			if raise[poolTLC] {
+				tlcFloor = floor
+			}
+			if raise[poolQLC] {
+				qlcFloor = floor
+			}
+			key := [2]int{max(minFd, min(tlcFloor, placeable[poolTLC])), max(minFd, min(qlcFloor, placeable[poolQLC]))}
+			if tried[key] {
+				continue
+			}
+			tried[key] = true
+			if plan, _ := planCapacity(desired, scheme, existingDrives, existingCompute, inventory, computeNodes, cons, tlcFloor, qlcFloor); plan.Infeasible == "" {
+				return plan
+			}
+		}
+	}
+	return first
+}
 
-	// Working per-node headroom, sorted deterministically by FD then node.
+// newNodeStates is the working per-node headroom planning consumes, one entry per inventory node.
+func newNodeStates(inventory []NodeCapacity) map[string]*nodeState {
 	states := make(map[string]*nodeState, len(inventory))
 	for i := range inventory {
 		nc := &inventory[i]
@@ -402,6 +447,36 @@ func PlanCapacity(
 			hasDeletingDriveContainer: nc.HasDeletingDriveContainer,
 		}
 	}
+	return states
+}
+
+// planCapacity plans with at least tlcFloor / qlcFloor failure domains for each pool; shortType is the
+// MinCapacityShortfall binding ("TLC", "QLC", "total" or "drives") when a new container fails it, and
+// "cores" when a container is refused for its cores or its node (or "TLC"/"QLC" when that type would also
+// be short at the cores it could get).
+func planCapacity(
+	desired DesiredCapacity,
+	scheme ProtectionScheme,
+	existingDrives []ExistingContainer,
+	existingCompute []ExistingComputeContainer,
+	inventory []NodeCapacity,
+	computeNodes map[string]bool,
+	cons *CapacityConstraints,
+	tlcFloor, qlcFloor int,
+) (plan CapacityPlan, shortType string) {
+	minSW, minRL, minHS := MinProtectionFloor(cons.AllowSingleParity)
+	if scheme.StripeWidth < minSW || scheme.RedundancyLevel < minRL || scheme.HotSpare < minHS {
+		setInfeasible(&plan, &InfeasibilityReport{
+			Reason: fmt.Sprintf("clusterCapacity requires stripeWidth>=%d, redundancyLevel>=%d, hotSpare>=%d (got sw=%d rl=%d hs=%d)",
+				minSW, minRL, minHS, scheme.StripeWidth, scheme.RedundancyLevel, scheme.HotSpare),
+			Binding: "protection",
+			Fixes:   fixesProtection(minSW, minRL, minHS),
+		})
+		return plan, ""
+	}
+	minFd := scheme.MinFdNum()
+
+	states := newNodeStates(inventory)
 
 	// Inventory headroom is already net of every weka container (all clusters, all modes, compute
 	// included) charged once at inventory build time, so drive FDs already steer away from
@@ -436,14 +511,22 @@ func PlanCapacity(
 		pinned, refused := pinnedDriveFds(desired, minFd, []poolKind{pools[0].p, pools[1].p}, existingDrives, states, cons)
 		if refused != nil {
 			setInfeasible(&plan, refused)
-			return plan
+			return plan, ""
 		}
 		for i := range pools {
 			pools[i].pinned = pinned[pools[i].p]
 		}
 	}
+	// A raised floor is capped per pool by the FDs it can use, so a pool with fewer of them still plans.
+	floors := map[poolKind]int{poolTLC: tlcFloor, poolQLC: qlcFloor}
+	for p, floor := range floors {
+		if floor > 0 {
+			floors[p] = min(floor, poolPlaceableFds(p, existingDrives, states, cons))
+		}
+	}
 	for _, pp := range pools {
-		planPool(pp.p, pp.desired, minFd, pp.pinned, existingDrives, states, cons, growth, newByNode, &plan)
+		poolMinFd := max(minFd, floors[pp.p])
+		planPool(pp.p, pp.desired, poolMinFd, pp.pinned, existingDrives, states, cons, growth, newByNode, &plan)
 	}
 
 	// Emit growth (only where capacity actually increased).
@@ -465,7 +548,7 @@ func PlanCapacity(
 		cores, _, reason, fixes := driveCoresFor(g.NewTlcGiB, g.NewQlcGiB, desired.DriveCores, cons)
 		if reason != "" {
 			setInfeasible(&plan, &InfeasibilityReport{Reason: reason, Binding: "driveCores", Fixes: fixes})
-			return plan
+			return plan, coresShort(g.NewTlcGiB, g.NewQlcGiB, cons)
 		}
 		g.NewCores = max(cores, current[name].NumCores) // the operator never lowers a container's cores
 		plan.Grow = append(plan.Grow, *g)
@@ -479,10 +562,13 @@ func PlanCapacity(
 	sort.Strings(newNodes)
 	for _, node := range newNodes {
 		n := newByNode[node]
-		cores, refused := checkNewContainer(n, states[node], desired.DriveCores, cons)
+		cores, refused, shortType := checkNewContainer(n, states[node], desired.DriveCores, cons)
 		if refused != nil {
 			setInfeasible(&plan, refused)
-			return plan
+			if shortType == "" {
+				shortType = "cores" // the node: smaller containers on more FDs may still pass
+			}
+			return plan, shortType
 		}
 		n.NumCores = cores
 		n.Ratio = RatioFromCaps(n.TlcGiB, n.QlcGiB)
@@ -502,7 +588,7 @@ func PlanCapacity(
 				Binding: "driveContainers",
 				Fixes:   fixesDriveContainers(got),
 			})
-			return plan
+			return plan, ""
 		}
 	}
 
@@ -515,17 +601,27 @@ func PlanCapacity(
 	if plan.Infeasible == "" {
 		planCompute(desired, scheme, existingCompute, computeNodes, states, cons, &plan)
 	}
-	return plan
+	return plan, ""
 }
 
 // checkNewContainer gives a new container its cores (driveCoresFor) and refuses it when the allocator
 // would: below its per-type minimum, or, for a driveCores pinned above the derived count, when ns cannot
 // host the extra cores (placement only reserved the derived ones; ns is charged for them). Grown
-// containers are not checked here: the allocator skips its minimum on reallocation.
-func checkNewContainer(n *NewContainer, ns *nodeState, pinnedCores int, cons *CapacityConstraints) (cores int, refused *InfeasibilityReport) {
+// containers are not checked here: the allocator skips its minimum on reallocation. shortType is what
+// PlanCapacity's retry spreads by: the MinCapacityShortfall binding, or "cores" for its cores.
+func checkNewContainer(n *NewContainer, ns *nodeState, pinnedCores int, cons *CapacityConstraints) (cores int, refused *InfeasibilityReport, shortType string) {
 	cores, derived, reason, fixes := driveCoresFor(n.TlcGiB, n.QlcGiB, pinnedCores, cons)
 	if reason != "" {
-		return 0, &InfeasibilityReport{Reason: reason, Binding: "driveCores", Fixes: fixes}
+		// The per-type minimum at the cores it could get still says which pool to spread first.
+		could := derived
+		if cons.MaxCoresPerContainer > 0 {
+			could = min(could, cons.MaxCoresPerContainer)
+		}
+		short, _ := MinCapacityShortfall(n.TlcGiB, n.QlcGiB, could, cons)
+		if short != poolTLC.String() && short != poolQLC.String() {
+			short = coresShort(n.TlcGiB, n.QlcGiB, cons)
+		}
+		return 0, &InfeasibilityReport{Reason: reason, Binding: "driveCores", Fixes: fixes}, short
 	}
 	if binding, needed := MinCapacityShortfall(n.TlcGiB, n.QlcGiB, cores, cons); binding != "" {
 		binds, fixes := "drive capacity", []string(nil)
@@ -555,7 +651,7 @@ func checkNewContainer(n *NewContainer, ns *nodeState, pinnedCores int, cons *Ca
 				n.TlcGiB, n.QlcGiB, cores, need, strings.Join(fixes, "; or ")),
 			Binding: binds,
 			Fixes:   fixes,
-		}
+		}, binding
 	}
 	if ns != nil && !ns.reserveCores(cores-derived, cons) {
 		return 0, &InfeasibilityReport{
@@ -565,9 +661,21 @@ func checkNewContainer(n *NewContainer, ns *nodeState, pinnedCores int, cons *Ca
 			Binding: "driveCores",
 			Fixes: []string{fmt.Sprintf("lower driveCores (<=%d) or unset it to auto-size from capacity", derived),
 				fmt.Sprintf("or free cores/hugepages/memory on node %s", n.Node)},
-		}
+		}, ""
 	}
-	return cores, nil
+	return cores, nil, ""
+}
+
+// coresShort says which pool to keep in place when a container needs fewer cores: spreading the pool that
+// needs more of them shrinks the container most without taking the other type below its per-type minimum.
+func coresShort(tlcGiB, qlcGiB int, cons *CapacityConstraints) string {
+	if tlcGiB == 0 || qlcGiB == 0 {
+		return "cores"
+	}
+	if RequiredDriveCores(tlcGiB, 0, cons) <= RequiredDriveCores(0, qlcGiB, cons) {
+		return poolTLC.String()
+	}
+	return poolQLC.String()
 }
 
 // driveCoresFor returns a drive container's core count and the capacity-derived count it's based on.
@@ -2047,7 +2155,11 @@ func (ns *nodeState) freshIneligibleReason() string {
 // each >= MinChunk), grouped by FDValue, ordered by best-node headroom desc. Shared by selectUniform,
 // placeUniform, and the uniform-increase scan so they agree on the candidate set and order.
 func orderFreshFdGroups(p poolKind, states map[string]*nodeState, poolNodeUsed map[string]struct{}, cons *CapacityConstraints) []*fdGroup {
-	var cands []*nodeState
+	type cand struct {
+		ns       *nodeState
+		headroom int
+	}
+	var cands []cand
 	for _, ns := range states {
 		if _, used := poolNodeUsed[ns.nc.NodeName]; used {
 			continue
@@ -2057,28 +2169,24 @@ func orderFreshFdGroups(p poolKind, states map[string]*nodeState, poolNodeUsed m
 		if ns.freshIneligibleReason() != "" {
 			continue
 		}
-		if ns.nodeHeadroom(p, cons, true) >= cons.MinChunkSizeGiB {
-			cands = append(cands, ns)
+		if h := ns.nodeHeadroom(p, cons, true); h >= cons.MinChunkSizeGiB {
+			cands = append(cands, cand{ns, h})
 		}
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		hi, hj := cands[i].nodeHeadroom(p, cons, true), cands[j].nodeHeadroom(p, cons, true)
-		if hi != hj {
-			return hi > hj
-		}
-		return cands[i].nc.NodeName < cands[j].nc.NodeName
+	slices.SortFunc(cands, func(a, b cand) int {
+		return cmp.Or(cmp.Compare(b.headroom, a.headroom), strings.Compare(a.ns.nc.NodeName, b.ns.nc.NodeName))
 	})
 	byFD := map[string]*fdGroup{}
 	order := make([]*fdGroup, 0, len(cands)) // FDs in first-seen order == best-node-headroom desc
-	for _, ns := range cands {
-		g := byFD[ns.nc.FDValue]
+	for _, c := range cands {
+		g := byFD[c.ns.nc.FDValue]
 		if g == nil {
 			g = &fdGroup{}
-			byFD[ns.nc.FDValue] = g
+			byFD[c.ns.nc.FDValue] = g
 			order = append(order, g)
 		}
-		g.nodes = append(g.nodes, ns)
-		g.headroom += ns.nodeHeadroom(p, cons, true)
+		g.nodes = append(g.nodes, c.ns)
+		g.headroom += c.headroom
 	}
 	return order
 }
@@ -2141,6 +2249,20 @@ func colocatedFirst(groups []*fdGroup, preferNodes map[string]struct{}) []*fdGro
 		}
 	}
 	return append(front, back...)
+}
+
+// poolPlaceableFds counts the FDs pool p can use: those already holding it plus fresh candidates.
+func poolPlaceableFds(p poolKind, existingDrives []ExistingContainer, states map[string]*nodeState, cons *CapacityConstraints) int {
+	fds := map[string]struct{}{}
+	for i := range existingDrives {
+		if c := &existingDrives[i]; c.FDValue != "" && poolCap(c, p) > 0 {
+			fds[c.FDValue] = struct{}{}
+		}
+	}
+	for _, g := range orderFreshFdGroups(p, states, freshExclusion(existingDrives, p, cons), cons) {
+		fds[g.nodes[0].nc.FDValue] = struct{}{}
+	}
+	return len(fds)
 }
 
 // countPoolCapableNodes counts nodes that can physically host pool p (have its drive type) — spatial
@@ -2636,7 +2758,7 @@ func (c *pinChoice) placeOn(fd string, on []*pinPool) *InfeasibilityReport {
 		}
 	}
 	for _, node := range slices.Sorted(maps.Keys(newByNode)) {
-		if _, refused := checkNewContainer(newByNode[node], copies[node], c.d.DriveCores, c.cons); refused != nil {
+		if _, refused, _ := checkNewContainer(newByNode[node], copies[node], c.d.DriveCores, c.cons); refused != nil {
 			return refused
 		}
 	}
