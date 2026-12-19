@@ -429,9 +429,9 @@ func newCapacityLoop(capacity string, containers []*weka.WekaContainer, inventor
 	return r, &calls
 }
 
-// TestFirstUnscheduledDriveContainer covers the transient-churn detector: an alive drive container with no
+// TestUnscheduledDeferral covers the transient-churn detector: an alive drive container with no
 // scheduled node is reported; a scheduled drive, a non-drive, and a deleting drive (leaving) are skipped.
-func TestFirstUnscheduledDriveContainer(t *testing.T) {
+func TestUnscheduledDeferral(t *testing.T) {
 	scheduled := ownedDriveContainer("me", "n1", 10*tib, 1, 0)
 	scheduled.Status.NodeAffinity = "n1"
 
@@ -448,16 +448,15 @@ func TestFirstUnscheduledDriveContainer(t *testing.T) {
 
 	t.Run("all scheduled/leaving -> none transient", func(t *testing.T) {
 		sc, dl := scheduled, deleting
-		if name, ok := firstUnscheduledDriveContainer([]*weka.WekaContainer{&sc, &dl, compute}); ok {
-			t.Errorf("want ok=false, got (%q,true)", name)
+		if msg := inventory.UnscheduledDeferral([]*weka.WekaContainer{&sc, &dl, compute}); msg != "" {
+			t.Errorf("want no deferral, got %q", msg)
 		}
 	})
 
 	t.Run("one alive-unscheduled -> reported", func(t *testing.T) {
 		sc, us, dl := scheduled, unsched, deleting
-		name, ok := firstUnscheduledDriveContainer([]*weka.WekaContainer{&sc, &dl, &us})
-		if !ok || name != "drive-unsched" {
-			t.Errorf("want (drive-unsched,true), got (%q,%v)", name, ok)
+		if msg := inventory.UnscheduledDeferral([]*weka.WekaContainer{&sc, &dl, &us}); !strings.Contains(msg, "drive container drive-unsched is unscheduled") {
+			t.Errorf("want a deferral naming drive-unsched, got %q", msg)
 		}
 	})
 
@@ -470,9 +469,8 @@ func TestFirstUnscheduledDriveContainer(t *testing.T) {
 		dc.Spec.DriveCapacity = 2 * tib
 		dc.Spec.NumDrives = 3
 		dc.Spec.DriveTypesRatio = nil // driveCapacity path is TLC-only
-		name, ok := firstUnscheduledDriveContainer([]*weka.WekaContainer{&dc})
-		if !ok || name != "drive-capacity-unsched" {
-			t.Errorf("want (drive-capacity-unsched,true), got (%q,%v)", name, ok)
+		if msg := inventory.UnscheduledDeferral([]*weka.WekaContainer{&dc}); !strings.Contains(msg, "drive-capacity-unsched") {
+			t.Errorf("want a deferral naming drive-capacity-unsched, got %q", msg)
 		}
 	})
 
@@ -480,8 +478,8 @@ func TestFirstUnscheduledDriveContainer(t *testing.T) {
 		zero := ownedDriveContainer("me", "n6", 0, 0, 0)
 		zero.Name = "drive-zero-cap" // no containerCapacity, no driveCapacity -> contributes nothing
 		zero.Spec.DriveTypesRatio = nil
-		if name, ok := firstUnscheduledDriveContainer([]*weka.WekaContainer{&zero}); ok {
-			t.Errorf("want ok=false for zero-capacity drive, got (%q,true)", name)
+		if msg := inventory.UnscheduledDeferral([]*weka.WekaContainer{&zero}); msg != "" {
+			t.Errorf("want no deferral for a zero-capacity drive, got %q", msg)
 		}
 	})
 }
@@ -825,7 +823,7 @@ func TestProxyPlacementSkipsDefersWhileAProxyVersionIsFetched(t *testing.T) {
 
 func TestV1ProxySkipSummary(t *testing.T) {
 	v1 := inventory.ProxyVersionMismatch(false, true)
-	if got := v1ProxySkipSummary(map[string]string{"n1": "ssdproxy is being deleted", "n2": inventory.ProxyVersionMismatch(true, false)}); got != "" {
+	if got := inventory.V1ProxySkipSummary(map[string]string{"n1": "ssdproxy is being deleted", "n2": inventory.ProxyVersionMismatch(true, false)}); got != "" {
 		t.Errorf("summary = %q, want none without a v1 proxy under a v2 image", got)
 	}
 	skips := map[string]string{"x": "ssdproxy is being deleted"}
@@ -833,7 +831,7 @@ func TestV1ProxySkipSummary(t *testing.T) {
 		skips[n] = v1
 	}
 	want := "; 6 nodes skipped: ssdproxy v1, run migrate-to-ssdproxy-v2 first (n1, n2, n3, n4, n5, ...)"
-	if got := v1ProxySkipSummary(skips); got != want {
+	if got := inventory.V1ProxySkipSummary(skips); got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
 }

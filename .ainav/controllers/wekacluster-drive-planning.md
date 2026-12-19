@@ -21,6 +21,7 @@ Device allocation then populates `Status.Allocations.VirtualDrives`.
 | `internal/controllers/wekacluster/steps_planner_apply.go` | clusterCapacity drive/compute create and growth paths |
 | `internal/controllers/wekacluster/daemonset.go` | `planDaemonset`, `planDaemonsetS3`, `buildDaemonsetContainers`, `listFreeDrives` |
 | `internal/capacityplanner/inventory/collect.go` | `Collector`, `NodeInventory`, `ExistingDrives`, `ExistingCompute`, `DriveContainerCapacities` |
+| `internal/capacityplanner/inventory/clustercapacity.go` | `ClusterCapacityTarget`, `UnscheduledDeferral`, `DeletionDeferral`, `V1ProxySkipSummary` (shared with `weka-capacity plan`) |
 | `internal/capacityplanner/planner.go` | `PlanCapacity` |
 | `internal/capacityplanner/cpu.go`, `cores.go`, `hugepages.go` | `CPURequestCores`, `RequiredComputeCores`, `MinCapacityShortfall`, pod-resource formulas |
 | `internal/capacityplanner/infeasibility.go` | `InfeasibilityReport`, diagnostic fixes reused by events and CLI |
