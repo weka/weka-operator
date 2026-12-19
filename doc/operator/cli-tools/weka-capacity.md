@@ -162,7 +162,7 @@ weka-capacity plan (--cluster <name> | --new-cluster) [-n <cluster-ns>]
     [--cluster-capacity 11022TiB] [--drive-types-ratio 1:90]
     [--stripe-width 16] [--redundancy 2] [--hot-spare 1]
     [--drive-containers N] [--compute-containers N] [--compute-cores N] [--drive-cores N]
-    [--node-selector k=v[,k=v...]] [--fd-label <label>]
+    [--node-selector k=v[,k=v...]] [--fd-label <label>] [--ssdproxy-version v1|v2]
     [<constraint override flags>] [--output table|json] [--out plan.json]
 ```
 
@@ -176,9 +176,10 @@ value, with `--new-cluster` they **define** the synthetic spec from scratch — 
 |---|---|
 | `--cluster-capacity` | `dynamicTemplate.clusterCapacity` (e.g. `11022TiB`) — **required** with `--new-cluster` |
 | `--drive-types-ratio` | `driveTypesRatio`, as `tlc:qlc` (e.g. `1:90`). Unset on the cluster and the flag ⇒ the operator's `DRIVE_TYPES_RATIO_TLC`/`_QLC` (Helm `driveSharing.driveTypesRatio`), as the operator does |
-| `--stripe-width`, `--redundancy`, `--hot-spare` | `stripeWidth` / `redundancyLevel` / `hotSpare` |
+| `--stripe-width`, `--redundancy`, `--hot-spare` | `stripeWidth` / `redundancyLevel` / `hotSpare`. A value of 0 or unset on the cluster and the flag ⇒ the operator's `PROTECTION_*` defaults (Helm), as the operator does |
 | `--drive-containers`, `--drive-cores` | explicit drive sizing. Outside a capacity mode `--drive-containers` must be set together with `--compute-containers`, mirroring the CRD's both-or-neither rule |
 | `--compute-containers`, `--compute-cores` | explicit compute sizing |
+| `--ssdproxy-version` | the ssdproxy version (`v1`/`v2`) the cluster image needs. A node whose ssdproxy runs the other version (node label `weka.io/ssdproxy-version`) gets no new drive capacity, as in the operator. Unset ⇒ the version is not checked: the operator reads it from the image's feature flags, which the CLI cannot fetch |
 
 `--new-cluster`-specific flags:
 
@@ -203,7 +204,13 @@ so and points you at `explore-nodes`.
 - **RAW CAPACITY** — a `TLC / QLC / total` table with three rows: `current` (this cluster's existing
   drive-container capacity), `target` (the derived raw TLC/QLC target), and `delta` (target − current
   per column, signed) — i.e. what must change.
-- **FEASIBILITY** — `OK` or `INFEASIBLE`.
+- **NO NEW DRIVE CAPACITY** — nodes the operator places no new drive capacity on, with the reason: an
+  ssdproxy being deleted, one that has applied no image yet, or (with `--ssdproxy-version`) one on the
+  other ssdproxy version. Their existing containers still count.
+- **FEASIBILITY** — `OK`, `INFEASIBLE`, or `DEFERRED` with the operator's reason when it would wait
+  instead of planning: while one of the cluster's drive containers is unscheduled (no plan is shown), or
+  when the plan is infeasible only until the cluster's drive containers being deleted are gone (the plan
+  shown is the one placed after that).
 - **INFEASIBLE** (only when infeasible) — the reason, the binding cause (`pool` / `binding` /
   `shortfall`), a `RejectedNodes` table (`NODE  BINDING  FREE  NEEDED`), and a numbered **FIXES** list.
   The fixes come from the planner itself, so they are identical to the operator's
@@ -228,8 +235,8 @@ so and points you at `explore-nodes`.
   blocking pool, and flags any placement shown as diagnostic-only (not applied) — never the feasible
   `create raw +…` phrasing.
 
-**Exit code:** non-zero when the plan is infeasible, so `plan` is usable as a CI / pre-flight gate.
-(The output is still written first.)
+**Exit code:** `2` when the plan is infeasible and `3` when the operator would defer, so `plan` is usable
+as a CI / pre-flight gate. (The output is still written first.)
 
 ### Infeasibility fix tips
 
@@ -278,6 +285,16 @@ The CLI is intentionally the *same code* as the operator, not a reimplementation
   build per-node headroom and the existing-container views.
 - It runs the **same pure planner** (`internal/capacityplanner.PlanCapacity`).
 - It sources constraints from the **operator's own env defaults** and the deployed operator's config.
+- It builds the planner's target (protection with the Helm fallback, raw TLC/QLC) and decides the
+  deferrals with the **same functions** as the operator (`inventory.ClusterCapacityTarget`,
+  `UnscheduledDeferral`, `DeletionDeferral`), and applies the same ssdproxy placement skips
+  (`ProxyPlacementSkips`).
+
+What it does not reproduce: the operator's steady-state shortcut, which skips planning when the existing
+containers already cover the target and compute would not grow (the CLI always runs the full plan), and
+the ssdproxy version check without `--ssdproxy-version`. With it, a node without a `v1`/`v2` version label is not
+checked either (a WARNING names it), and the operator's skip of a node whose proxy version it cannot read
+has no CLI counterpart.
 
 So a `plan` dry-run reproduces the controller's create/grow/compute decisions and feasibility verdict
 for the same inputs.

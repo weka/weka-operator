@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -177,7 +179,13 @@ func renderPlanJSON(d *planData) (string, error) {
 			"minChunkGiB":     d.MinChunkGiB,
 		},
 		"current":  map[string]int{"tlcGiB": d.CurrentTlc, "qlcGiB": d.CurrentQlc},
-		"feasible": d.Plan.Infeasible == "",
+		"feasible": d.Plan.Infeasible == "" && d.Deferred == "",
+	}
+	if d.Deferred != "" {
+		out["deferred"] = d.Deferred
+	}
+	if len(d.ProxySkips) > 0 {
+		out["noNewDriveCapacity"] = d.ProxySkips
 	}
 	if r := d.Plan.Infeasibility; r != nil {
 		rej := make([]nodeRej, 0, len(r.RejectedNodes))
@@ -237,9 +245,24 @@ func renderPlanText(d *planData) string {
 		signedGiB((d.DesiredTlcRaw+d.DesiredQlcRaw)-(d.CurrentTlc+d.CurrentQlc)))
 	twRaw.Flush() //nolint:errcheck // writes to an in-memory buffer/tabwriter; cannot fail in practice
 
-	if p.Infeasible == "" {
+	if len(d.ProxySkips) > 0 {
+		nodes := slices.Sorted(maps.Keys(d.ProxySkips))
+		items := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			items = append(items, n+": "+d.ProxySkips[n])
+		}
+		renderList(&buf, "NO NEW DRIVE CAPACITY", items)
+	}
+
+	switch {
+	case d.Deferred != "":
+		fmt.Fprintf(&buf, "\nFEASIBILITY  DEFERRED\n  reason: %s\n", d.Deferred) //nolint:errcheck // writes to an in-memory buffer/tabwriter; cannot fail in practice
+		if len(p.Create)+len(p.Grow)+len(d.ComputeCreate)+len(d.ComputeGrow) > 0 {
+			fmt.Fprintln(&buf, "  the plan below is the one placed once that is done") //nolint:errcheck // writes to an in-memory buffer/tabwriter; cannot fail in practice
+		}
+	case p.Infeasible == "":
 		fmt.Fprintln(&buf, "\nFEASIBILITY  OK") //nolint:errcheck // writes to an in-memory buffer/tabwriter; cannot fail in practice
-	} else {
+	default:
 		fmt.Fprintln(&buf, "\nFEASIBILITY  INFEASIBLE") //nolint:errcheck // writes to an in-memory buffer/tabwriter; cannot fail in practice
 	}
 

@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
 	"github.com/weka/weka-operator/internal/capacityplanner/inventory"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
+	"github.com/weka/weka-operator/internal/pkg/domain"
 	"github.com/weka/weka-operator/internal/services/discovery"
 	"github.com/weka/weka-operator/pkg/util"
 )
@@ -41,6 +44,8 @@ type planCommand struct {
 	ComputeContainers *int `long:"compute-containers" description:"Override dynamicTemplate.computeContainers. Outside a capacity mode this must be set together with --drive-containers, mirroring the CRD's both-or-neither rule"`
 	ComputeCores      *int `long:"compute-cores" description:"Override dynamicTemplate.computeCores"`
 	DriveCores        *int `long:"drive-cores" description:"Override dynamicTemplate.driveCores"`
+	//nolint:lll // struct tag: a go-flags description must be one string literal.
+	SsdProxyVersion string `long:"ssdproxy-version" choice:"v1" choice:"v2" description:"The ssdproxy version the cluster image needs. Nodes whose ssdproxy runs the other version (node label weka.io/ssdproxy-version) get no new drive capacity, as in the operator. Unset skips this check: only the operator can read it from the image"`
 
 	Constraints constraintFlags `group:"Constraint overrides"`
 }
@@ -79,6 +84,8 @@ type planData struct {
 	ComputeCreate   []computeRow
 	ComputeGrow     []computeRow
 	Summary         string
+	Deferred        string            // why the operator would not apply a plan now; "" when it would
+	ProxySkips      map[string]string // nodes that get no new drive capacity, and why
 }
 
 func (cmd *planCommand) Execute(_ []string) error {
@@ -165,33 +172,47 @@ func describeSizingMode(d *weka.WekaClusterTemplate) string {
 // executeClusterCapacity is the clusterCapacity dry-run path: a whole-cluster TLC/QLC raw capacity target,
 // FD-balanced shared-drive planning via inventory.Collect and capacityplanner.PlanCapacity.
 func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Client, cluster *weka.WekaCluster, own []*weka.WekaContainer, cons *capacityplanner.CapacityConstraints, displayName string) error {
-	s := capacityplanner.ProtectionScheme{
-		StripeWidth:     cluster.Spec.StripeWidth,
-		RedundancyLevel: cluster.Spec.RedundancyLevel,
-		HotSpare:        cluster.Spec.HotSpare,
-	}
-	capGiB, err := cluster.Spec.Dynamic.GetClusterCapacityGiB()
+	s, desired, err := inventory.ClusterCapacityTarget(&cluster.Spec)
 	if err != nil {
 		return fmt.Errorf("parsing clusterCapacity: %w", err)
 	}
-	raw := capacityplanner.RawCapacityGiB(capGiB, s.StripeWidth, s.RedundancyLevel, s.HotSpare)
 	ratio := allocator.DriveTypesRatioOrDefault(cluster.Spec.Dynamic)
-	tlcRaw, qlcRaw := weka.GetTlcQlcCapacity(raw, ratio)
-	desired := capacityplanner.DesiredCapacity{
-		TlcRawGiB:         tlcRaw,
-		QlcRawGiB:         qlcRaw,
-		ComputeContainers: cluster.Spec.Dynamic.ComputeContainers,
-		ComputeCores:      cluster.Spec.Dynamic.ComputeCores,
-		DriveContainers:   cluster.Spec.Dynamic.DriveContainers,
-		DriveCores:        cluster.Spec.Dynamic.DriveCores,
+	tlcRaw, qlcRaw := desired.TlcRawGiB, desired.QlcRawGiB
+
+	// The operator's own order: no plan, and no inventory read, while a drive container is unscheduled; an
+	// infeasible plan that only waits for this cluster's drive containers to finish deleting is deferred,
+	// and the plan shown is the one placed once they are gone.
+	var (
+		result         inventory.Result
+		plan           capacityplanner.CapacityPlan
+		unknownProxies []string
+	)
+	col := inventory.NewCollector(c)
+	deferred := inventory.UnscheduledDeferral(own)
+	if deferred != "" {
+		result.ExistingDrives = inventory.ExistingDrives(ctx, cluster, own, nil) // for the current capacity only
+	} else {
+		if col.ProxySkips, unknownProxies, err = cmd.proxySkips(ctx, c); err != nil {
+			return err
+		}
+		if result, err = col.Collect(ctx, cluster, own, cons); err != nil {
+			return err
+		}
+		plan = capacityplanner.PlanCapacity(desired, s, result.ExistingDrives, result.ExistingCompute, result.Inventory, result.ComputeNodes, cons)
+		if plan.Infeasible != "" {
+			var after capacityplanner.CapacityPlan
+			if deferred, after = inventory.DeletionDeferral(desired, s, result.ExistingDrives, result.ExistingCompute, result.Inventory, result.ComputeNodes, cons, own); deferred != "" {
+				plan = after
+			}
+		}
 	}
 
-	result, err := inventory.NewCollector(c).Collect(ctx, cluster, own, cons)
-	if err != nil {
-		return err
+	if len(unknownProxies) > 0 {
+		slices.Sort(unknownProxies)
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+			"ssdproxy version not checked on %s: no or unrecognized %s node label; the operator skips the node if its version differs from --ssdproxy-version",
+			strings.Join(unknownProxies, ", "), domain.WekaLabelSsdProxyVersion))
 	}
-	plan := capacityplanner.PlanCapacity(desired, s, result.ExistingDrives, result.ExistingCompute, result.Inventory, result.ComputeNodes, cons)
-
 	var curTlc, curQlc int
 	for _, e := range result.ExistingDrives {
 		curTlc += e.TlcGiB
@@ -199,6 +220,10 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 	}
 	ccreate, cgrow := computeGrowDiff(result.ExistingCompute, plan.ComputeLayout)
 	dgrow := driveGrowDiff(result.ExistingDrives, plan.Grow)
+	summary := planSummary(&plan, &result, desired)
+	if deferred != "" && len(plan.Create)+len(plan.Grow)+len(ccreate)+len(cgrow) == 0 {
+		summary = "DEFERRED — the operator creates or grows nothing until the deferral clears."
+	}
 
 	d := planData{
 		Cluster:         displayName,
@@ -216,7 +241,9 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 		DriveGrow:       dgrow,
 		ComputeCreate:   ccreate,
 		ComputeGrow:     cgrow,
-		Summary:         planSummary(&plan, &result, desired),
+		Summary:         summary,
+		Deferred:        deferred,
+		ProxySkips:      col.ProxySkips,
 	}
 
 	var out string
@@ -231,7 +258,10 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 	if err := writeOutput(out); err != nil {
 		return err
 	}
-	if plan.Infeasible != "" {
+	switch {
+	case deferred != "":
+		os.Exit(3) // scriptable: the operator would wait (output already written)
+	case plan.Infeasible != "":
 		os.Exit(2) // scriptable: non-zero exit on an infeasible plan (output already written)
 	}
 	return nil
@@ -476,4 +506,41 @@ func ratioString(r *weka.DriveTypesRatio) string {
 		return "1:0 (TLC-only default)"
 	}
 	return fmt.Sprintf("%d:%d", r.Tlc, r.Qlc)
+}
+
+// proxySkips is the operator's proxyPlacementSkips (inventory.ProxyPlacementSkips over the ssdproxy
+// containers): a node whose proxy is being deleted or has applied no image gets no new drive capacity.
+// A proxy's version is read from its node's weka.io/ssdproxy-version label, and compared only with
+// --ssdproxy-version, since the version a cluster image needs comes from feature flags only the operator
+// can fetch.
+func (cmd *planCommand) proxySkips(ctx context.Context, c client.Client) (skips map[string]string, unknown []string, err error) {
+	var proxies weka.WekaContainerList
+	if err = c.List(ctx, &proxies, client.InNamespace(opts.OperatorNamespace),
+		client.MatchingLabels{domain.WekaLabelMode: weka.WekaContainerModeSSDProxy}); err != nil {
+		return nil, nil, fmt.Errorf("listing ssdproxy containers: %w", err)
+	}
+	version := map[string]string{}
+	if cmd.SsdProxyVersion != "" {
+		var nodes corev1.NodeList
+		if err = c.List(ctx, &nodes); err != nil {
+			return nil, nil, fmt.Errorf("listing nodes: %w", err)
+		}
+		for i := range nodes.Items {
+			version[nodes.Items[i].Name] = nodes.Items[i].Labels[domain.WekaLabelSsdProxyVersion]
+		}
+	}
+	v1, v2 := domain.SsdProxyVersionLabelValue(false), domain.SsdProxyVersionLabelValue(true)
+	wantV2 := cmd.SsdProxyVersion == v2
+	skips, err = inventory.ProxyPlacementSkips(proxies.Items, wantV2, func(p *weka.WekaContainer) (bool, error) {
+		node := string(p.GetNodeAffinity())
+		if cmd.SsdProxyVersion == "" {
+			return wantV2, nil // version not checked
+		}
+		if v := version[node]; v == v1 || v == v2 {
+			return v == v2, nil
+		}
+		unknown = append(unknown, node) // no or unknown label: the operator reads it from the image instead
+		return wantV2, nil
+	})
+	return skips, unknown, err
 }
