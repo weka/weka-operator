@@ -679,6 +679,140 @@ func Test_QLCpool_TooFewFDs_FailFast(t *testing.T) {
 	}
 }
 
+// Uniform increase (planPoolUniformIncrease), label FDs: two new FDs of 801 GiB are needed. The level is
+// chosen so FD A (a1 1000 + a2 601) splits 401/400 and every host holds its half; B (one host) takes 801.
+func Test_TopUp_LabelBasedFD_PicksFDsWhoseHostsFitEvenSplit(t *testing.T) {
+	s := testScheme() // minFdNum = 6
+	sizes := []int{3000, 1000, 1000, 1000, 1000, 1000}
+	var existing []ExistingContainer
+	var inv []NodeCapacity
+	for i, sz := range sizes {
+		n := "e" + itoa(i+1)
+		existing = append(existing, ExistingContainer{Name: "c" + itoa(i+1), Node: n, FDValue: "r" + itoa(i+1), TlcGiB: sz, NumCores: 2})
+		inv = append(inv, labelNode(n, "r"+itoa(i+1), 0, 58))
+	}
+	inv = append(inv,
+		labelNode("a1", "A", 1000, 58), labelNode("a2", "A", 601, 58),
+		labelNode("b1", "B", 900, 58))
+
+	plan := planCap(DesiredCapacity{TlcRawGiB: 9601}, s, existing, inv, testCons())
+	if plan.Infeasible != "" {
+		t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
+	}
+	want := `a1 new TLC 401G
+a2 new TLC 400G
+b1 new TLC 801G`
+	if got := layout(plan); got != want {
+		t.Fatalf("layout:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// fdFit, used by every FD selection path: a host already carrying the other pool's container needs no base memory, so it fits a share that a
+// fresh-container reservation would reject.
+func Test_LabelBasedFD_HostWithOtherPoolContainer_UsesNoBaseHeadroom(t *testing.T) {
+	cons := testCons()
+	other := &NewContainer{Node: "h1", QlcGiB: 100}
+	ns := &nodeState{nc: node("h1", 0, 0, 0), tlcFree: 20 * tib, coresFree: 64, hugepagesMiB: 1 << 28, memoryMiB: 11000}
+	g := &fdGroup{nodes: []*nodeState{ns}}
+	withBase := ns.nodeHeadroom(poolTLC, cons, true)
+	noBase := ns.nodeHeadroom(poolTLC, cons, false)
+	if noBase <= withBase {
+		t.Fatalf("memory should bind harder with base reserved, got %d vs %d", noBase, withBase)
+	}
+	fit := newFdFit(poolTLC, cons, nil, map[string]*NewContainer{"h1": other})
+	if !fit.canTake(g, noBase) || newFdFit(poolTLC, cons, nil, nil).canTake(g, noBase) {
+		t.Fatalf("planned other-pool host must take %d (no base), a fresh host must not", noBase)
+	}
+}
+
+// Greenfield (selectUniform), label FDs: FD X has the most free space (x1 5000 + x2 400), but x2 cannot
+// hold half of the 1000 GiB share, so the six single-host FDs are used.
+func Test_Greenfield_LabelBasedFD_SkipsFDWithUnevenHosts(t *testing.T) {
+	s := testScheme()
+	var inv []NodeCapacity
+	for r := 1; r <= 6; r++ {
+		inv = append(inv, labelNode("n"+itoa(r), "r"+itoa(r), 1000, 58))
+	}
+	inv = append(inv, labelNode("x1", "X", 5000, 58), labelNode("x2", "X", 400, 58))
+	plan := planCap(DesiredCapacity{TlcRawGiB: 6000}, s, nil, inv, testCons())
+	if plan.Infeasible != "" {
+		t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
+	}
+	want := `n1 new TLC 1000G
+n2 new TLC 1000G
+n3 new TLC 1000G
+n4 new TLC 1000G
+n5 new TLC 1000G
+n6 new TLC 1000G`
+	if got := layout(plan); got != want {
+		t.Fatalf("layout:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Six two-host FDs and 4200 GiB: each host's even share is 350 GiB, below the 384 GiB minimum, so the
+// fix is a larger share, not more drive room.
+func Test_Greenfield_LabelBasedFD_HostShareBelowMinimum_FixesRaiseCapacity(t *testing.T) {
+	var inv []NodeCapacity
+	for r := 1; r <= 6; r++ {
+		inv = append(inv, labelNode("a"+itoa(r), "r"+itoa(r), 10*tib, 58), labelNode("b"+itoa(r), "r"+itoa(r), 10*tib, 58))
+	}
+	plan := planCap(DesiredCapacity{TlcRawGiB: 4200}, testScheme(), nil, inv, testCons())
+	r := plan.Infeasibility
+	if r == nil || len(r.Fixes) == 0 || !strings.Contains(r.Fixes[0], "each host's even share is at least 384 GiB") {
+		t.Fatalf("want the raise-the-share fix first, got %+v", r)
+	}
+}
+
+// Same as above with only five single-host FDs: X is needed but cannot split evenly, so the reason names
+// the host that falls short instead of the FD's total.
+func Test_Greenfield_LabelBasedFD_UnevenHostsOnly_NamesShortHost(t *testing.T) {
+	s := testScheme()
+	var inv []NodeCapacity
+	for r := 1; r <= 5; r++ {
+		inv = append(inv, labelNode("n"+itoa(r), "r"+itoa(r), 1000, 58))
+	}
+	inv = append(inv, labelNode("x1", "X", 5000, 58), labelNode("x2", "X", 400, 58))
+	plan := planCap(DesiredCapacity{TlcRawGiB: 6000}, s, nil, inv, testCons())
+	if !strings.Contains(plan.Infeasible, "failure domain X") || !strings.Contains(plan.Infeasible, "host x2 needs 500 GiB") {
+		t.Fatalf("want the message to name FD X and host x2, got: %q", plan.Infeasible)
+	}
+}
+
+// With the 5% deadband, 19 single-host FDs of 1000 GiB cover a 20000 GiB target (19000 GiB) without FD X,
+// whose hosts cannot split 1000 GiB evenly. X is left out by the summed-room fallback.
+func Test_Greenfield_LabelBasedFD_UnevenFdLeftOutWithinDeadband(t *testing.T) {
+	var inv []NodeCapacity
+	for r := 1; r <= 19; r++ {
+		inv = append(inv, labelNode(fmt.Sprintf("n%02d", r), "r"+itoa(r), 1000, 58))
+	}
+	inv = append(inv, labelNode("x1", "X", 600, 58), labelNode("x2", "X", 400, 58))
+	cons := testCons()
+	cons.CapacityDeadbandFraction = 0.05
+	plan := planCap(DesiredCapacity{TlcRawGiB: 20000}, testScheme(), nil, inv, cons)
+	if plan.Infeasible != "" {
+		t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
+	}
+	if got := layout(plan); strings.Count(got, "new TLC 1000G") != 19 || strings.Contains(got, "x") {
+		t.Fatalf("want n01-n19 at 1000G and nothing on X, got:\n%s", got)
+	}
+}
+
+// The reason reports the FD with the smallest total, not the last in candidate order (ordered by best
+// host): S (one 600 GiB host) is short of the 700 GiB share, while L (three 500 GiB hosts) holds it.
+func Test_Greenfield_LabelBasedFD_InfeasibleReportsSmallestFD(t *testing.T) {
+	inv := []NodeCapacity{labelNode("s", "S", 600, 58)}
+	for i := 1; i <= 4; i++ {
+		inv = append(inv, labelNode("a"+itoa(i), "A"+itoa(i), 1000, 58))
+	}
+	for i := 1; i <= 3; i++ {
+		inv = append(inv, labelNode("l"+itoa(i), "L", 500, 58))
+	}
+	plan := planCap(DesiredCapacity{TlcRawGiB: 4200}, testScheme(), nil, inv, testCons())
+	if !strings.Contains(plan.Infeasible, "the smallest usable FD holds 600 GiB, below the 700 GiB per-FD share") {
+		t.Fatalf("want the 600 GiB FD reported, got: %q", plan.Infeasible)
+	}
+}
+
 // labelNode builds a candidate node whose failure domain is an explicit label value (rack), distinct from
 // the node name — several nodes can share one FD, which the AUTO-mode `node` helper can't express.
 func labelNode(name, fd string, tlcGiB, cores int) NodeCapacity {
