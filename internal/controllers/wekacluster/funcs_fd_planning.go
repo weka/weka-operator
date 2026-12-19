@@ -3,7 +3,6 @@ package wekacluster
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
 	"github.com/weka/weka-operator/internal/capacityplanner/inventory"
-	globalconfig "github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/controllers/operations"
@@ -24,19 +22,6 @@ import (
 	"github.com/weka/weka-operator/pkg/util"
 )
 
-// protectionScheme resolves the effective protection scheme, falling back to Helm-level defaults. Mirrors
-// clusterCapacityProtection/FormCluster so a defaulted cluster can't pass admission then deadlock as Infeasible.
-func (r *wekaClusterReconcilerLoop) protectionScheme() capacityplanner.ProtectionScheme {
-	sw, rl, hs := globalconfig.Config.DriveSharing.EffectiveProtection(
-		r.cluster.Spec.StripeWidth, r.cluster.Spec.RedundancyLevel, r.cluster.Spec.HotSpare,
-	)
-	return capacityplanner.ProtectionScheme{
-		StripeWidth:     sw,
-		RedundancyLevel: rl,
-		HotSpare:        hs,
-	}
-}
-
 // planClusterCapacity is the entry point for clusterCapacity planning: it builds the desired per-pool
 // target and per-node remaining headroom (net of ALL weka drive containers, not just this cluster's),
 // runs capacityplanner.PlanCapacity, emits warning/shrink events, and returns a WaitError when infeasible.
@@ -45,34 +30,19 @@ func (r *wekaClusterReconcilerLoop) planClusterCapacity(ctx context.Context) (*c
 	defer logger.End()
 
 	cluster := r.cluster
-	s := r.protectionScheme()
-
-	capGiB, err := cluster.Spec.Dynamic.GetClusterCapacityGiB()
+	s, desired, err := inventory.ClusterCapacityTarget(&cluster.Spec)
 	if err != nil {
 		return nil, err
-	}
-	raw := capacityplanner.RawCapacityGiB(capGiB, s.StripeWidth, s.RedundancyLevel, s.HotSpare)
-	tlcRaw, qlcRaw := weka.GetTlcQlcCapacity(raw, allocator.DriveTypesRatioOrDefault(cluster.Spec.Dynamic))
-	desired := capacityplanner.DesiredCapacity{
-		TlcRawGiB:         tlcRaw,
-		QlcRawGiB:         qlcRaw,
-		ComputeContainers: cluster.Spec.Dynamic.ComputeContainers, // 0 == unset (auto-derive)
-		ComputeCores:      cluster.Spec.Dynamic.ComputeCores,      // 0 == unset (auto-derive)
-		DriveContainers:   cluster.Spec.Dynamic.DriveContainers,   // 0 == unset (auto-derive)
-		DriveCores:        cluster.Spec.Dynamic.DriveCores,        // 0 == unset (auto-derive)
 	}
 
 	// Per-role DPDK/cpuPolicy overrides so the planner's fit gates reserve hugepages/CPU exactly as the
 	// scheduler will (container_factory.go builds cluster containers with cluster.Spec.CpuPolicy).
 	cons := allocator.ConstraintsForClusterSpec(&cluster.Spec)
 
-	// Transient-churn guard: while a drive container is unscheduled (pod being (re)created), the live
-	// failure-domain set is temporarily reduced, and planning against that snapshot would wrongly
-	// concentrate capacity onto the survivors. Defer here; the reconcile retries once pods settle.
-	if name, transient := firstUnscheduledDriveContainer(r.containers); transient {
-		r.emitPlannerEvent(reasonClusterCapacityDeferred,
-			fmt.Sprintf("deferring clusterCapacity planning: drive container %s is unscheduled (pod (re)scheduling); will retry once it settles", name))
-		logger.Debug("deferring clusterCapacity planning while a drive container is transiently unscheduled", "container", name)
+	// The reconcile retries once the pod settles.
+	if msg := inventory.UnscheduledDeferral(r.containers); msg != "" {
+		r.emitPlannerEvent(reasonClusterCapacityDeferred, msg)
+		logger.Debug(msg)
 		return r.noopCapacityPlan(ctx, cons), nil
 	}
 
@@ -123,13 +93,11 @@ func (r *wekaClusterReconcilerLoop) planClusterCapacity(ctx context.Context) (*c
 	// the shrink/heterogeneous-growth/over-provision advisories (they would just be noise on a plan
 	// that creates/grows nothing).
 	if plan.Infeasible != "" {
-		if feasibleOnceDeletionsFinish(desired, s, existingDrives, existingCompute, nodeInv, computeNodes, cons) {
-			msg := fmt.Sprintf("deferring clusterCapacity planning: waiting for drive container(s) %s to finish deleting before placing replacements",
-				strings.Join(deletingDriveContainers(r.containers), ", "))
+		if msg, _ := inventory.DeletionDeferral(desired, s, existingDrives, existingCompute, nodeInv, computeNodes, cons, r.containers); msg != "" {
 			r.emitPlannerEvent(reasonClusterCapacityDeferred, msg)
 			return nil, lifecycle.NewWaitErrorWithDuration(fmt.Errorf("%s", msg), 15*time.Second)
 		}
-		msg := plan.Infeasible + v1ProxySkipSummary(proxySkips)
+		msg := plan.Infeasible + inventory.V1ProxySkipSummary(proxySkips)
 		r.emitPlannerEvent(reasonClusterCapacityInfeasible, msg)
 		return nil, lifecycle.NewWaitErrorWithDuration(fmt.Errorf("clusterCapacity infeasible: %s", msg), time.Minute)
 	}
@@ -296,61 +264,6 @@ func soleKindLabel(tlcOnly, qlcOnly int) string {
 	}
 }
 
-// firstUnscheduledDriveContainer returns the name of the first alive, capacity-bearing drive container
-// with no scheduled node, or ok=false if none. Capacity is gauged via inventory.DriveContainerCapacities
-// so a Spec.DriveCapacity/NumDrives-only container also forces deferral.
-func firstUnscheduledDriveContainer(containers []*weka.WekaContainer) (string, bool) {
-	for _, c := range containers {
-		if c.Spec.Mode != weka.WekaContainerModeDrive {
-			continue
-		}
-		if tlc, qlc := inventory.DriveContainerCapacities(c); tlc == 0 && qlc == 0 {
-			continue // carries no planner capacity — its (un)scheduling cannot distort capacity math
-		}
-		if c.IsMarkedForDeletion() || c.IsDeletingState() || c.IsDestroyingState() {
-			continue // leaving — do not let it stall planning
-		}
-		if c.Status.NodeAffinity == "" {
-			return c.Name, true
-		}
-	}
-	return "", false
-}
-
-// feasibleOnceDeletionsFinish reports whether an infeasible plan is blocked only by nodes still hosting
-// this cluster's drive container being deleted: the same plan succeeds with those nodes counted as
-// available and the dying pods' CPU, hugepages and memory given back.
-func feasibleOnceDeletionsFinish(desired capacityplanner.DesiredCapacity, s capacityplanner.ProtectionScheme,
-	existingDrives []capacityplanner.ExistingContainer, existingCompute []capacityplanner.ExistingComputeContainer,
-	nodeInv []capacityplanner.NodeCapacity, computeNodes map[string]bool, cons *capacityplanner.CapacityConstraints,
-) bool {
-	freed := slices.Clone(nodeInv)
-	anyDeleting := false
-	for i := range freed {
-		n := &freed[i]
-		if !n.HasDeletingDriveContainer {
-			continue
-		}
-		anyDeleting = true
-		n.HasDeletingDriveContainer = false
-		n.AllocatableCPU += n.ReclaimableCPU
-		n.AvailableHugepagesMiB += n.ReclaimableHugepagesMiB
-		n.AvailableMemoryMiB += n.ReclaimableMemoryMiB
-	}
-	return anyDeleting && capacityplanner.PlanCapacity(desired, s, existingDrives, existingCompute, freed, computeNodes, cons).Infeasible == ""
-}
-
-// deletingDriveContainers lists this cluster's drive containers being deleted as "name on node".
-func deletingDriveContainers(containers []*weka.WekaContainer) []string {
-	var out []string
-	for _, c := range containers {
-		if inventory.IsDeletingDriveContainer(c) && c.GetNodeAffinity() != "" {
-			out = append(out, fmt.Sprintf("%s on %s", c.Name, c.GetNodeAffinity()))
-		}
-	}
-	return out
-}
-
 // noopCapacityPlan builds a no-op CapacityPlan carrying this cluster's current compute sizing (from its
 // existing healthy containers), mirroring steadyStatePlan's no-op so a deferral never disturbs compute downstream.
 func (r *wekaClusterReconcilerLoop) noopCapacityPlan(ctx context.Context, cons *capacityplanner.CapacityConstraints) *capacityplanner.CapacityPlan {
@@ -471,28 +384,6 @@ func (r *wekaClusterReconcilerLoop) steadyStatePlan(ctx context.Context, desired
 		"desiredTlcGiB", desired.TlcRawGiB, "desiredQlcGiB", desired.QlcRawGiB,
 		"computeContainers", cmp.count, "computeCores", cmp.minCores, "totalTlcDriveCores", drv.totalTlcDriveCores)
 	return plan, true
-}
-
-// v1ProxySkipSummary names the nodes kept out of an infeasible plan only because their ssdproxy is
-// still v1 under a v2 cluster image, which the infeasible reason alone does not show.
-func v1ProxySkipSummary(skips map[string]string) string {
-	v1 := inventory.ProxyVersionMismatch(false, true)
-	var nodes []string
-	for node, reason := range skips {
-		if reason == v1 {
-			nodes = append(nodes, node)
-		}
-	}
-	if len(nodes) == 0 {
-		return ""
-	}
-	slices.Sort(nodes)
-	const maxNamed = 5
-	named := strings.Join(nodes[:min(maxNamed, len(nodes))], ", ")
-	if len(nodes) > maxNamed {
-		named += ", ..."
-	}
-	return fmt.Sprintf("; %d nodes skipped: ssdproxy v1, run migrate-to-ssdproxy-v2 first (%s)", len(nodes), named)
 }
 
 // proxyPlacementSkips resolves which nodes' ssdproxy runs a different version than this cluster's
