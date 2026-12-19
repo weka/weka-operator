@@ -736,6 +736,12 @@ type WekaService interface {
 	ConfigureDataServicesGlobalConfig(ctx context.Context) error
 	ListOverridesByKey(ctx context.Context, key string) ([]WekaOverride, error)
 	AddOverride(ctx context.Context, key, value, comment string, force bool) error
+	GetCatalogClusterStatus(ctx context.Context) (hosts []CatalogHostStatus, setUp bool, err error)
+	CreateCatalogCluster(ctx context.Context, indexFs string) error
+	SetCatalogIndexing(ctx context.Context, enabled bool) error
+	UpdateCatalogConfig(ctx context.Context, cfg *weka.CatalogConfig) error
+	DeleteAllCatalogMetadata(ctx context.Context) error
+	DestroyCatalogCluster(ctx context.Context) error
 	// GetFilesystemByName(ctx context.Context, name string) (WekaFilesystem, error)
 }
 

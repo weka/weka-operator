@@ -201,6 +201,8 @@ type Instructions struct {
 
 type DataServicesConfig struct {
 	DataServicesFeCores int `json:"dataServicesFeCores,omitempty"`
+	// Catalog marks the container as hosting the catalog service and adds its memory.
+	Catalog bool `json:"catalog,omitempty"`
 }
 
 // WekaNumaMethod defines how NUMA confinement is enforced

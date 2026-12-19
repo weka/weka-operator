@@ -160,10 +160,8 @@ func NewWekaContainerForWekaCluster(cluster *wekav1alpha1.WekaCluster,
 		container.Spec.ExposePorts = []int{cluster.Status.Ports.LbPort, cluster.Status.Ports.LbAdminPort}
 	}
 
-	if role == wekav1alpha1.WekaContainerModeDataServices && cluster.Spec.Dynamic.GetDataServicesFeCores() > 0 {
-		container.Spec.DataServicesConfig = &wekav1alpha1.DataServicesConfig{
-			DataServicesFeCores: cluster.Spec.Dynamic.GetDataServicesFeCores(),
-		}
+	if role == wekav1alpha1.WekaContainerModeDataServices && template.DataServicesCatalog {
+		container.Spec.DataServicesConfig = &wekav1alpha1.DataServicesConfig{Catalog: true}
 	}
 
 	// NUMA confinement only applies to backend/protocol roles; envoy/telemetry/drivers etc. are

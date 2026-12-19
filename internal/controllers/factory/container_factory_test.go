@@ -96,3 +96,20 @@ func TestNewWekaContainerForWekaCluster_Numa(t *testing.T) {
 		})
 	}
 }
+
+func TestNewWekaContainerForWekaCluster_DataServicesCatalog(t *testing.T) {
+	for _, catalog := range []bool{true, false} {
+		cluster := numaTestCluster(nil, weka.RoleNumaSelector{})
+		template := allocator.ClusterTemplate{DataServicesCatalog: catalog}
+
+		container, err := NewWekaContainerForWekaCluster(cluster, template, allocator.ContainerHugepages{}, weka.WekaContainerModeDataServices, "0")
+		if err != nil {
+			t.Fatalf("NewWekaContainerForWekaCluster: %v", err)
+		}
+
+		cfg := container.Spec.DataServicesConfig
+		if got := cfg != nil && cfg.Catalog; got != catalog {
+			t.Errorf("catalog=%v DataServicesConfig.Catalog = %v", catalog, got)
+		}
+	}
+}

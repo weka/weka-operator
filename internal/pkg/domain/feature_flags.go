@@ -37,6 +37,8 @@ type FeatureFlags struct {
 	// S3ClusterCreateWithoutConfigFs means `weka s3 cluster create` no longer takes the config
 	// filesystem as a positional argument.
 	S3ClusterCreateWithoutConfigFs bool `json:"s3_cluster_create_without_config_fs"` // 19
+	// CatalogWithoutFe means the catalog cluster runs on data-services containers without frontend cores.
+	CatalogWithoutFe bool `json:"catalog_without_fe"` // 20
 }
 
 // ParseReleaseSpec reads the feature bitmap out of a weka image's release .spec file. A spec with
@@ -78,5 +80,6 @@ func parseFeatureBitmap(b64 string) (*FeatureFlags, error) {
 		S3OffPathForwarder:                bit(16),
 		SsdProxyVidLabelAdd:               bit(17),
 		S3ClusterCreateWithoutConfigFs:    bit(19),
+		CatalogWithoutFe:                  bit(20),
 	}, nil
 }

@@ -11,8 +11,8 @@ import (
 )
 
 // clusterCoresDecrease rejects updates that explicitly decrease a spec.dynamicTemplate cores field
-// (e.g. 4 -> 2), since that can destabilize a running cluster. Unsetting a field (new == 0, or nil
-// for *int) means "revert to operator-derived sizing" and is allowed.
+// (e.g. 4 -> 2), since that can destabilize a running cluster. Unsetting a field (new == 0)
+// means "revert to operator-derived sizing" and is allowed.
 type clusterCoresDecrease struct{}
 
 func (clusterCoresDecrease) ID() string { return "cluster_cores_decrease" }
@@ -62,17 +62,6 @@ func (clusterCoresDecrease) ValidateUpdate(_ context.Context, _ client.Client, o
 					ch.fieldName, ch.old, ch.new),
 			))
 		}
-	}
-
-	// *int field: nil new value means unset and is allowed.
-	if o.DataServicesFeCores != nil && n.DataServicesFeCores != nil &&
-		*n.DataServicesFeCores < *o.DataServicesFeCores {
-		errs = append(errs, field.Forbidden(
-			field.NewPath("spec", "dynamicTemplate", "dataServicesFeCores"),
-			fmt.Sprintf("decreasing dataServicesFeCores from %d to %d is not allowed; "+
-				"reducing cores can destabilize a running cluster",
-				*o.DataServicesFeCores, *n.DataServicesFeCores),
-		))
 	}
 
 	return errs

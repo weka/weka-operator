@@ -34,6 +34,8 @@ type ClusterTemplate struct {
 	DriveCapacity     int
 	ContainerCapacity int
 	DriveTypesRatio   *weka.DriveTypesRatio
+	// DataServicesCatalog is set by the reconciler from catalog state; GetWekaClusterTemplate never sets it.
+	DataServicesCatalog bool
 }
 
 type ContainerHugepages struct {
@@ -206,9 +208,6 @@ func DerivedDriveCores(config *weka.WekaClusterTemplate) (cores int, ok bool) {
 func GetDefaultDataServicesExtraCores(config *weka.WekaClusterTemplate) int {
 	if config.DataServicesExtraCores != nil {
 		return *config.DataServicesExtraCores
-	}
-	if config.GetDataServicesFeCores() > 0 {
-		return 4
 	}
 	return 0
 }

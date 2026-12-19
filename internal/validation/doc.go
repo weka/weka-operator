@@ -43,6 +43,10 @@
 //   - driveCores below the configured capacity: cluster_drive_cores_below_capacity (an explicit
 //     driveCores that can be raised) / cluster_num_drives_below_required_cores (numDrives caps
 //     driveCores, so no legal value exists).
+//   - Catalog v2: cluster_catalog_requirements owns the hard rules (effective dataServicesCores 1,
+//     dataServicesContainers >= 2); cluster_catalog_layout only warns when data-services containers
+//     are fewer than compute containers; cluster_catalog_retention rejects retention tiers WEKA
+//     refuses (all 0, or more than 32 access points together).
 //   - Sizing mode changes: cluster_sizing_mode_flip (update-only) owns every transition once drive
 //     containers exist; the create-shaped rules never see the old object.
 //

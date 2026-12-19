@@ -460,6 +460,8 @@ var Consts struct {
 	FormS3ClusterMaxContainerCount int
 	// Min containers number required to form an SMB-W cluster
 	FormSmbwClusterMinContainerCount int
+	// Min data-services containers required to form a catalog cluster
+	FormCatalogClusterMinContainerCount int
 	// Max containers number that will be part of initial SMB-W cluster
 	FormSmbwClusterMaxContainerCount int
 	// Interval at which CSI secret with container ips will be updated
@@ -498,6 +500,7 @@ func init() {
 	Consts.FormClusterMaxDriveContainers = 10
 	Consts.FormS3ClusterMaxContainerCount = 3
 	Consts.FormSmbwClusterMinContainerCount = 3
+	Consts.FormCatalogClusterMinContainerCount = 2
 	Consts.FormSmbwClusterMaxContainerCount = 8
 	Consts.CsiLoginCredentialsUpdateInterval = 1 * time.Minute
 	Consts.CsiFileSystemName = "default"

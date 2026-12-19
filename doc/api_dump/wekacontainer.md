@@ -257,6 +257,7 @@
 | JSON Field | Type | Description |
 |------------|------|-------------|
 | dataServicesFeCores | int |  |
+| catalog | bool | Catalog marks the container as hosting the catalog service and adds its memory. |
 
 ---
 

@@ -41,6 +41,7 @@
 - [VaultConfig](#vaultconfig)
 - [InternalEncryptionConfig](#internalencryptionconfig)
 - [TelemetryExport](#telemetryexport)
+- [CatalogRetention](#catalogretention)
 - [ContainersMetrics](#containersmetrics)
 - [IoStats](#iostats)
 - [DriveMetrics](#drivemetrics)
@@ -310,7 +311,7 @@
 | dataServicesExtraCores | *int |  |
 | dataServicesHugepages | int |  |
 | dataServicesHugepagesOffset | int |  |
-| dataServicesFeCores | *int |  |
+| dataServicesFeCores | *int | Deprecated: ignored by the operator. Kept so existing manifests that set it still apply. |
 
 ---
 
@@ -462,8 +463,10 @@
 
 | JSON Field | Type | Description |
 |------------|------|-------------|
-| indexInterval | string | IndexInterval specifies how often the catalog index is updated (e.g., "1d", "1m") |
-| retentionPeriod | string | RetentionPeriod specifies how long catalog data is retained (e.g., "30d", "10m") |
+| enabled | bool | Enabled turns the catalog cluster on. Setting it to false destroys the catalog and deletes all its data. |
+| pauseIngestion | bool | PauseIngestion stops ingesting every filesystem; the catalog and its data are kept. |
+| indexInterval | string | IndexInterval is the spacing of each filesystem's ingests (e.g. "1d", "6h", "1d5h"); WEKA accepts 1 hour to 7 days. |
+| retention | CatalogRetention | Retention sets how many access points WEKA keeps per tier. |
 
 ---
 
@@ -609,6 +612,17 @@
 | sources | []string | Sources specifies which telemetry sources to export. "audit" is currently the only<br>source the Weka CLI accepts. |
 | splunk | *SplunkExportConfig | Splunk configuration for Splunk HEC export |
 | s3 | *S3ExportConfig | S3 configuration for export to an S3 or S3-compatible object store.<br>Mutually exclusive with Splunk; exactly one backend must be configured. |
+
+---
+
+## CatalogRetention
+
+| JSON Field | Type | Description |
+|------------|------|-------------|
+| keepHourly | *int |  |
+| keepDaily | *int |  |
+| keepWeekly | *int |  |
+| keepMonthly | *int |  |
 
 ---
 

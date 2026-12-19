@@ -31,9 +31,11 @@ var (
 		"cluster_auto_full_drives_pins": {Strict: Error, Relaxed: Warn},
 		// Error in BOTH modes: below the form-cluster minimum the cluster does not degrade, it never forms
 		// at all (waits forever on MinContainersNotReady), so relaxing this would only delay the failure.
-		"cluster_min_containers":        {Strict: Error, Relaxed: Error},
-		"cluster_dataservices_fe_cores": {Strict: Error, Relaxed: Error},
-		"cluster_capacity_protection":   {Strict: Error, Relaxed: Error},
+		"cluster_min_containers":       {Strict: Error, Relaxed: Error},
+		"cluster_catalog_requirements": {Strict: Error, Relaxed: Error},
+		"cluster_catalog_layout":       {Strict: Warn, Relaxed: Warn},
+		"cluster_catalog_retention":    {Strict: Error, Relaxed: Error},
+		"cluster_capacity_protection":  {Strict: Error, Relaxed: Error},
 		// Warn in both modes: unlike cluster_min_containers, which sees a definite pinned count below the
 		// minimum, a low protection floor only PERMITS an undersized derived plan — it does not prove one,
 		// since a large capacity target can still derive plenty of containers.

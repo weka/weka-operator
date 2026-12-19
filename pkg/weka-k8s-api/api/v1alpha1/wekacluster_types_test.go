@@ -28,3 +28,16 @@ func TestNetworkSelector_Equal_PCIDevices(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogConfigIsEnabled(t *testing.T) {
+	var nilCfg *v1alpha1.CatalogConfig
+	if nilCfg.IsEnabled() {
+		t.Error("nil config must not be enabled")
+	}
+	if (&v1alpha1.CatalogConfig{}).IsEnabled() {
+		t.Error("zero config must not be enabled")
+	}
+	if !(&v1alpha1.CatalogConfig{Enabled: true}).IsEnabled() {
+		t.Error("enabled config must report enabled")
+	}
+}

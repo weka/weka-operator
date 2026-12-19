@@ -187,6 +187,40 @@ func GetPostClusterSteps(loop *wekaClusterReconcilerLoop) []lifecycle.Step {
 		},
 		&lifecycle.SimpleStep{
 			Predicates: lifecycle.Predicates{
+				loop.ShouldDestroyCatalogCluster,
+			},
+			ContinueOnError: true,
+			Run:             loop.DestroyCatalogCluster,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
+				loop.ShouldEnsureCatalogCluster,
+			},
+			State: &lifecycle.State{
+				Name: condition.CondCatalogClusterCreated,
+			},
+			ContinueOnError: true,
+			Run:             loop.EnsureCatalogCluster,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
+				loop.ShouldEnsureCatalogClusterReady,
+			},
+			State: &lifecycle.State{
+				Name: condition.CondCatalogClusterReady,
+			},
+			ContinueOnError: true,
+			Run:             loop.EnsureCatalogClusterReady,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
+				loop.ShouldEnsureCatalogConfig,
+			},
+			ContinueOnError: true,
+			Run:             loop.EnsureCatalogConfig,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
 				loop.ShouldDestroySmbwCluster,
 			},
 			Run: loop.DestroySmbwCluster,

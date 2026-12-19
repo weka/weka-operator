@@ -367,17 +367,9 @@ type WekaClusterTemplate struct {
 	DataServicesHugepages int `json:"dataServicesHugepages,omitempty"`
 	// +kubebuilder:validation:Minimum=0
 	DataServicesHugepagesOffset int `json:"dataServicesHugepagesOffset,omitempty"`
+	// Deprecated: ignored by the operator. Kept so existing manifests that set it still apply.
 	// +kubebuilder:validation:Minimum=0
 	DataServicesFeCores *int `json:"dataServicesFeCores,omitempty"`
-}
-
-// GetDataServicesFeCores returns the configured DataServicesFeCores value,
-// defaulting to 1 when nil.
-func (d *WekaClusterTemplate) GetDataServicesFeCores() int {
-	if d == nil || d.DataServicesFeCores == nil {
-		return 1
-	}
-	return *d.DataServicesFeCores
 }
 
 type DriveTypesRatio struct {
@@ -821,12 +813,39 @@ type SmbwConfig struct {
 
 // CatalogConfig defines configuration for the data catalog service
 type CatalogConfig struct {
-	// IndexInterval specifies how often the catalog index is updated (e.g., "1d", "1m")
+	// Enabled turns the catalog cluster on. Setting it to false destroys the catalog and deletes all its data.
+	Enabled bool `json:"enabled,omitempty"`
+	// PauseIngestion stops ingesting every filesystem; the catalog and its data are kept.
+	PauseIngestion bool `json:"pauseIngestion,omitempty"`
+	// IndexInterval is the spacing of each filesystem's ingests (e.g. "1d", "6h", "1d5h"); WEKA accepts 1 hour to 7 days.
 	// +kubebuilder:default="1d"
+	// +kubebuilder:validation:Pattern=`^([0-9]+[smhdw])+$`
 	IndexInterval string `json:"indexInterval,omitempty"`
-	// RetentionPeriod specifies how long catalog data is retained (e.g., "30d", "10m")
-	// +kubebuilder:default="30d"
-	RetentionPeriod string `json:"retentionPeriod,omitempty"`
+	// Retention sets how many access points WEKA keeps per tier.
+	// +kubebuilder:default={}
+	Retention CatalogRetention `json:"retention,omitempty"`
+}
+
+// CatalogRetention is WEKA's tiered retention: the newest hours, days, weeks and months whose last access point is
+// kept. 0 turns a tier off; WEKA needs at least one tier above 0 and at most 32 points in total.
+type CatalogRetention struct {
+	// +kubebuilder:default=6
+	// +kubebuilder:validation:Minimum=0
+	KeepHourly *int `json:"keepHourly,omitempty"`
+	// +kubebuilder:default=6
+	// +kubebuilder:validation:Minimum=0
+	KeepDaily *int `json:"keepDaily,omitempty"`
+	// +kubebuilder:default=2
+	// +kubebuilder:validation:Minimum=0
+	KeepWeekly *int `json:"keepWeekly,omitempty"`
+	// +kubebuilder:default=6
+	// +kubebuilder:validation:Minimum=0
+	KeepMonthly *int `json:"keepMonthly,omitempty"`
+}
+
+// IsEnabled reports whether the catalog is enabled; safe on a nil receiver.
+func (c *CatalogConfig) IsEnabled() bool {
+	return c != nil && c.Enabled
 }
 
 // TelemetryConfig defines the telemetry export configuration for the Weka cluster

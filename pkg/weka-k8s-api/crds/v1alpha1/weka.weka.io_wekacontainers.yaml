@@ -1046,6 +1046,10 @@ spec:
                 type: string
               dataServicesConfig:
                 properties:
+                  catalog:
+                    description: Catalog marks the container as hosting the catalog
+                      service and adds its memory.
+                    type: boolean
                   dataServicesFeCores:
                     type: integer
                 type: object
