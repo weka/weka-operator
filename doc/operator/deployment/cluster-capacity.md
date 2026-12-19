@@ -50,6 +50,15 @@ This document is organized so each fact lives in exactly one place:
   (it may span several hosts). The operator only places/grows drive capacity so it is spread as
   evenly as possible across **at least `minFdNum` failure domains** and is guaranteed to *land* on
   its target nodes (cores, hugepages, and memory all fit).
+  When new containers at `minFdNum` failure domains would fail the per-type minimum below, the planner
+  spreads the pool that is **not** short over more failure domains (smaller containers need fewer cores),
+  then both pools (the short type can drop one of its own cores too), each up to the failure domains it
+  can use, before reporting infeasible. A container refused for its cores (the per-container limit, or a
+  `driveCores` pin too small for it) or for its node is retried the same way: the other pool first when
+  its own type would also be short, else both pools. More failure domains can also move a pool onto other
+  hosts, so this is tried even when a container already has one core per drive type or `driveCores` is
+  pinned. Counts up to three times `minFdNum` are tried: each is a whole plan, and an infeasible plan is
+  replanned on every reconcile. An explicit `driveContainers` is never changed.
 
 **Mutual exclusivity & protection floor (enforced at admission):** `clusterCapacity` cannot be
 combined with `containerCapacity`, `numDrives`, or `driveCapacity` (CEL). It also requires
@@ -977,7 +986,10 @@ By default the planner derives drive sizing from capacity and compute sizing fro
 cores. You may instead pin any of the four **planner sizing fields** in `dynamicTemplate`:
 `driveContainers`, `driveCores`, `computeContainers`, `computeCores`. **These four are honored
 exactly**, and any value that violates a constraint makes the plan **fail fast**
-(`ClusterCapacityInfeasible`, nothing created/grown) rather than being clamped:
+(`ClusterCapacityInfeasible`, nothing created/grown) rather than being clamped. This applies whenever the
+planner runs: while the existing containers already cover the target and compute needs no change, the
+operator skips planning, so a change such as lowering `driveContainers` below the containers that exist is
+reported only once the plan changes (`weka-capacity plan` always runs the planner and reports it at once):
 
 - **`driveContainers`** — exact drive-container count (in AUTO mode, container == FD). With both drive
   types it picks that many FDs and each pool fills the ones that have its type. Fails fast below
@@ -985,8 +997,9 @@ exactly**, and any value that violates a constraint makes the plan **fail fast**
   a pool gets fewer than `minFdNum` of them, or with a per-container share below MinChunk. (Examples
   [L, L2](#explicit-sizing-and-separate-compute-pool).)
 - **`driveCores`** — fixed per-container core count, at most `maxCoresPerContainer` (**19**; see the
-  admission policy below). Fails fast when a container's capacity needs more cores, or a node cannot
-  host the pinned cores. Pinning *more* than needed is allowed if the node has room.
+  admission policy below). When a container's capacity needs more cores, or a node cannot host the pinned
+  cores, the planner first tries more failure domains (smaller containers) if `driveContainers` is not
+  pinned, then fails. Pinning *more* than needed is allowed if the node has room.
 - **`computeContainers` / `computeCores`** — per the [compute truth table](#compute-sizing);
   `computeCores` is bounded by the same per-container limit. An
   explicit value exceeding per-node headroom (cores **or** hugepages), the compute-node count, or
@@ -1013,9 +1026,9 @@ clusterCapacity planning.
 | no spare node has ≥ `T` (uniform per-FD chunk) free AND in-place growth is disabled (or the required grow is below `minGrowthFraction`, or the overshoot would exceed `maxOverProvisionFraction`) |
 | `requiredComputeCores` cannot fit one-per-node on the compute nodes' headroom — cores **and** `hugepagesFor(count, cores)` MiB both required — (or `computeContainers` exceeds the compute-node count) |
 | explicit `computeCores` exceeds per-node compute core **or** hugepages headroom, or `computeContainers × computeCores < requiredComputeCores` |
-| a container's derived cores exceed `capacityPlannerConstraints.maxCoresPerContainer` (**19**) — raise `driveContainers` or lower `clusterCapacity` |
+| a container's derived cores exceed `capacityPlannerConstraints.maxCoresPerContainer` (**19**), also with more failure domains when `driveContainers` is not pinned — raise `driveContainers` or lower `clusterCapacity` |
 | explicit `driveContainers < minFdNum`, below the FDs already holding drive containers, `> available FDs`, a pool gets fewer than `minFdNum` of the chosen FDs, or per-container share `< 384 GiB` |
-| explicit `driveCores` smaller than a container's capacity needs, or a node cannot host the pinned `driveCores` |
+| explicit `driveCores` smaller than a container's capacity needs, or a node cannot host the pinned `driveCores` (when `driveContainers` is not pinned, after trying more failure domains) |
 | a new drive container's TLC (or QLC) is below its drive cores × 384 GiB while `enforceMinDrivesPerTypePerCore=true` (the default; with `false` only the total number of drives counts, each type split into drives of at least 384 GiB) — raise the TLC (or QLC) share of this cluster's `driveTypesRatio`, set the Helm value `driveSharing.enforceMinDrivesPerTypePerCore=false` (applies to all clusters), or raise `clusterCapacity`; see [Drive Sharing](../operations/drive-sharing.md#enforcemindrivespertypepercore) |
 | `stripeWidth < 3` or `redundancyLevel < 2`; `clusterCapacity <= 0` (hot spare is optional, `hotSpare >= 0`) |
 

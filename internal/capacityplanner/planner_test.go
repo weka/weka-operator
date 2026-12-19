@@ -1673,6 +1673,231 @@ func Test_Mixed_SmallTlcShare_PerTypeMinimum(t *testing.T) {
 	}
 }
 
+// Retry with more failure domains (PlanCapacity): at minFdNum=6 each new mixed container gets too little
+// TLC for its cores (per-type minimum, TLC short). The retry raises only QLC's failure-domain count: QLC
+// spread over 7 FDs makes each container need 2 cores instead of 3, and TLC stays on 6 with enough per core.
+// Ratio 1:60, 3+2+1, every host has 10T TLC + 100T QLC unless noted.
+func Test_Mixed_SmallTlcShare_PerTypeMinimum_MoreFdsPass(t *testing.T) {
+	sevenMixed := `n1 new TLC 914G QLC 47004G
+n2 new TLC 914G QLC 47004G
+n3 new TLC 914G QLC 47004G
+n4 new TLC 914G QLC 47004G
+n5 new TLC 914G QLC 47004G
+n6 new TLC 914G QLC 47004G
+`
+	// racks: FDs r1-r6 with two mixed hosts each, r7 with two QLC-only hosts.
+	var racks []NodeCapacity
+	for r := 1; r <= 7; r++ {
+		for h := 1; h <= 2; h++ {
+			tlc := 10 * tib
+			if r == 7 {
+				tlc = 0
+			}
+			nc := node("r"+itoa(r)+"h"+itoa(h), tlc, 100*tib, 64)
+			nc.FDValue = "r" + itoa(r)
+			racks = append(racks, nc)
+		}
+	}
+	cases := []struct {
+		name      string
+		usableTiB int
+		inv       []NodeCapacity
+		want      string
+	}{
+		{
+			name:      "7 mixed nodes, 147 TiB: 6 mixed + 1 QLC-only, 2 cores each",
+			usableTiB: 147,
+			inv:       nodes(7, 10*tib, 100*tib, 64, "n"),
+			want:      sevenMixed + "n7 new QLC 47004G",
+		},
+		{
+			// 7 TLC FDs would give 746G TLC, below 2 x 384G: raising TLC too would fail.
+			name:      "7 mixed nodes, 140 TiB",
+			usableTiB: 140,
+			inv:       nodes(7, 10*tib, 100*tib, 64, "n"),
+			want: `n1 new TLC 871G QLC 44765G
+n2 new TLC 871G QLC 44765G
+n3 new TLC 871G QLC 44765G
+n4 new TLC 871G QLC 44765G
+n5 new TLC 871G QLC 44765G
+n6 new TLC 871G QLC 44765G
+n7 new QLC 44765G`,
+		},
+		{
+			name:      "6 mixed nodes + 1 QLC-only node",
+			usableTiB: 147,
+			inv:       append(nodes(6, 10*tib, 100*tib, 64, "n"), node("q7", 0, 100*tib, 64)),
+			want:      sevenMixed + "q7 new QLC 47004G",
+		},
+		{
+			// The raised count is capped by FDs, not hosts: TLC has 12 hosts but only 6 FDs.
+			name:      "multi-host FDs: 6 mixed racks + 1 QLC-only rack",
+			usableTiB: 294,
+			inv:       racks,
+			want: `r1h1 new TLC 914G QLC 47004G
+r1h2 new TLC 914G QLC 47003G
+r2h1 new TLC 914G QLC 47004G
+r2h2 new TLC 914G QLC 47003G
+r3h1 new TLC 914G QLC 47004G
+r3h2 new TLC 914G QLC 47003G
+r4h1 new TLC 914G QLC 47004G
+r4h2 new TLC 914G QLC 47003G
+r5h1 new TLC 914G QLC 47004G
+r5h2 new TLC 914G QLC 47003G
+r6h1 new TLC 914G QLC 47004G
+r6h2 new TLC 914G QLC 47003G
+r7h1 new QLC 47004G
+r7h2 new QLC 47003G`,
+		},
+	}
+	s := testScheme()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := planCap(desiredFrom(tc.usableTiB*tib, s, ratio(1, 60)), s, nil, tc.inv, testCons())
+			if plan.Infeasible != "" {
+				t.Fatalf("unexpected infeasible: %s", plan.Infeasible)
+			}
+			if got := layout(plan); got != tc.want {
+				t.Fatalf("layout:\n%s\nwant:\n%s", got, tc.want)
+			}
+			for _, c := range plan.Create {
+				if c.NumCores > 2 {
+					t.Fatalf("want at most 2 cores, got %+v", c)
+				}
+			}
+		})
+	}
+	// Spreading the short pool can drop one of its own cores too. 14 mixed nodes + 1 TLC-only: at 14 FDs each
+	// container gets 5350G TLC + 600T QLC at 14 cores and needs 14 x 384G = 5376G TLC. QLC cannot spread
+	// further (14 nodes), so TLC spreads to 15: 4994G TLC at 13 cores, which needs 4992G.
+	inv := append(nodes(14, 5350, 600*tib, 64, "m"), node("t1", 5350, 0, 64))
+	plan := planCap(DesiredCapacity{TlcRawGiB: 74900, QlcRawGiB: 8601600}, s, nil, inv, testCons())
+	if plan.Infeasible != "" || len(plan.Create) != 15 {
+		t.Fatalf("want 15 containers, got %d (infeasible: %s)", len(plan.Create), plan.Infeasible)
+	}
+	for _, c := range plan.Create {
+		if c.TlcGiB != 4994 {
+			t.Fatalf("want 4994G TLC per container, got %+v", c)
+		}
+	}
+
+	// More FDs can also move a pool to other hosts, even when every container already has one core per type.
+	// FD a (two hosts) gets 650G TLC at 6 TLC FDs, below 2 x 384G; at 7 QLC FDs, TLC goes to b-g instead.
+	a1, a2 := node("a1", 2000, 100000, 64), node("a2", 2000, 100000, 64)
+	a1.FDValue, a2.FDValue = "a", "a"
+	inv = []NodeCapacity{a1, a2}
+	for _, n := range []string{"b", "c", "d", "e", "f"} {
+		inv = append(inv, node(n, 3000, 100000, 64))
+	}
+	inv = append(inv, node("g", 4000, 50000, 64), node("h", 10000, 0, 64))
+	plan = planCap(DesiredCapacity{TlcRawGiB: 7800, QlcRawGiB: 60000}, s, nil, inv, testCons())
+	if got, want := layout(plan), `a1 new QLC 4286G
+a2 new QLC 4286G
+b new TLC 1300G QLC 8572G
+c new TLC 1300G QLC 8572G
+d new TLC 1300G QLC 8572G
+e new TLC 1300G QLC 8572G
+f new TLC 1300G QLC 8572G
+g new TLC 1300G QLC 8572G`; plan.Infeasible != "" || got != want {
+		t.Fatalf("layout:\n%s\nwant:\n%s\n(infeasible: %s)", got, want, plan.Infeasible)
+	}
+
+	// The same with FDs a and f of two small hosts each: QLC needs 8 failure domains.
+	inv = nil
+	for _, fd := range []string{"a", "f"} {
+		h1, h2 := node(fd+"1", 2000, 100000, 64), node(fd+"2", 2000, 100000, 64)
+		h1.FDValue, h2.FDValue = fd, fd
+		inv = append(inv, h1, h2)
+	}
+	for _, n := range []string{"b", "c", "d", "e"} {
+		inv = append(inv, node(n, 3000, 100000, 64))
+	}
+	inv = append(inv, node("g", 4000, 50000, 64), node("h", 4000, 50000, 64), node("i", 10000, 0, 64))
+	plan = planCap(DesiredCapacity{TlcRawGiB: 7800, QlcRawGiB: 60000}, s, nil, inv, testCons())
+	if got := layout(plan); plan.Infeasible != "" || strings.Contains(got, "a1 new TLC") || strings.Contains(got, "f1 new TLC") {
+		t.Fatalf("want TLC off FDs a and f, got:\n%s\n(infeasible: %s)", got, plan.Infeasible)
+	}
+
+	// A pool with FDs spreads only what is left over the new ones: 6 QLC FDs of 60000 GiB hold 360000 of
+	// 710000 GiB, so 7 new FDs give 50000 GiB (1 QLC core) where 6 gave 58334 GiB (2): QLC needs 13 FDs.
+	var ex []ExistingContainer
+	inv = nil
+	for i := 1; i <= 6; i++ {
+		n := "q" + itoa(i)
+		ex = append(ex, ExistingContainer{Name: n, Node: n, FDValue: n, QlcGiB: 60000, NumCores: 2})
+		inv = append(inv, node(n, 0, 0, 64))
+	}
+	inv = append(inv, nodes(7, 10*tib, 100*tib, 64, "m")...)
+	cons := testCons()
+	cons.AllowInPlaceGrowth = false
+	plan = planCap(DesiredCapacity{TlcRawGiB: 5400, QlcRawGiB: 710000}, s, ex, inv, cons)
+	if got := layout(plan); plan.Infeasible != "" || strings.Count(got, "QLC 50000G") != 7 {
+		t.Fatalf("want 7 new containers at 50000G QLC, got:\n%s\n(infeasible: %s)", got, plan.Infeasible)
+	}
+
+	// The fresh-set path sizes new containers from the whole target instead: six small existing QLC FDs
+	// with no room left are replaced by 13 fresh FDs of 51200 GiB, one QLC core each; at 12 they need two.
+	ex = nil
+	inv = nil
+	for i := 1; i <= 6; i++ {
+		n := "q" + itoa(i)
+		ex = append(ex, ExistingContainer{Name: n, Node: n, FDValue: n, QlcGiB: 11000, NumCores: 1})
+		inv = append(inv, node(n, 0, 0, 64))
+	}
+	inv = append(inv, nodes(13, 10240, 60000, 64, "m")...)
+	plan = planCap(DesiredCapacity{TlcRawGiB: 5400, QlcRawGiB: 665600}, s, ex, inv, testCons())
+	if got := layout(plan); plan.Infeasible != "" || strings.Count(got, "QLC 50T") != 13 {
+		t.Fatalf("want 13 new containers at 50T QLC, got:\n%s\n(infeasible: %s)", got, plan.Infeasible)
+	}
+
+	// Every count up to three times minFdNum is planned, whatever placement path sizes the containers:
+	// 13 two-host racks need QLC on 13 FDs (a host's share split across two hosts), and a growing pool
+	// with growth disabled needs 8 new FDs.
+	inv = nil
+	for r := 1; r <= 13; r++ {
+		for h := 1; h <= 2; h++ {
+			n := node("r"+itoa(r)+"h"+itoa(h), 10*tib, 200*tib, 64)
+			n.FDValue = "r" + itoa(r)
+			inv = append(inv, n)
+		}
+	}
+	if plan = planCap(DesiredCapacity{TlcRawGiB: 13818, QlcRawGiB: 1331213}, s, nil, inv, testCons()); plan.Infeasible != "" {
+		t.Fatalf("13 racks: unexpected infeasible: %s", plan.Infeasible)
+	}
+	ex, inv = nil, nil
+	for i := 1; i <= 6; i++ {
+		n := "q" + itoa(i)
+		ex = append(ex, ExistingContainer{Name: n, Node: n, FDValue: n, QlcGiB: 290000 / 6, NumCores: 1})
+		inv = append(inv, node(n, 0, 0, 64))
+	}
+	inv = append(inv, nodes(8, 10*tib, 100*tib, 64, "m")...)
+	if plan = planCap(DesiredCapacity{TlcRawGiB: 5400, QlcRawGiB: 690000}, s, ex, inv, cons); plan.Infeasible != "" || len(plan.Create) != 8 {
+		t.Fatalf("growing pool: want 8 new containers, got %d (infeasible: %s)", len(plan.Create), plan.Infeasible)
+	}
+
+	// A container refused for its cores is retried the same way: 600 TiB TLC at 6 FDs needs 20 cores per
+	// container, above the 19-core limit; at 7 FDs it needs 18.
+	coreCapped := testCons()
+	coreCapped.MaxCoresPerContainer = 19
+	if plan = planCap(DesiredCapacity{TlcRawGiB: 600 * tib}, s, nil, nodes(7, 110*tib, 0, 64, "c"), coreCapped); plan.Infeasible != "" || len(plan.Create) != 7 {
+		t.Fatalf("core limit: want 7 containers, got %d (infeasible: %s)", len(plan.Create), plan.Infeasible)
+	}
+
+	// A pinned driveCores too small for the containers at 6 FDs is met with more, smaller ones: 90 TiB TLC
+	// needs 3 cores per container at 6 FDs, and 2 at 9 (10 TiB each).
+	plan = planCap(DesiredCapacity{TlcRawGiB: 90 * tib, DriveCores: 2}, s, nil, nodes(9, 20*tib, 0, 64, "p"), testCons())
+	if plan.Infeasible != "" || len(plan.Create) != 9 || plan.Create[0].NumCores != 2 {
+		t.Fatalf("pinned cores: want 9 containers of 2 cores, got %+v (infeasible: %s)", plan.Create, plan.Infeasible)
+	}
+
+	// A pinned count is never changed, so the same inputs stay infeasible at driveContainers=6.
+	desired := desiredFrom(147*tib, s, ratio(1, 60))
+	desired.DriveContainers = 6
+	if plan := planCap(desired, s, nil, nodes(7, 10*tib, 100*tib, 64, "n"), testCons()); plan.Infeasible == "" {
+		t.Fatal("pinned driveContainers=6 must stay infeasible")
+	}
+}
+
 // driveCores=4 pinned above the derived 3 leaves 1194 GiB TLC per container short of 4 × 384 GiB.
 func Test_Mixed_DriveCoresPinned_PerTypeMinimum(t *testing.T) {
 	s := testScheme() // minFdNum = 6
