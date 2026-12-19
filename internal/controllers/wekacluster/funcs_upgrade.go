@@ -103,6 +103,7 @@ type UpdatableClusterSpec struct {
 	S3Hugepages               allocator.ContainerHugepages
 	NfsHugepages              allocator.ContainerHugepages
 	DataServicesHugepages     allocator.ContainerHugepages
+	DataServicesCatalog       bool
 	SmbwHugepages             allocator.ContainerHugepages
 	// ExtraVolumes is stored normalized (see resources.NormalizeExtraVolumes) so byte comparison
 	// in HandleSpecUpdates is stable across key order/whitespace differences.
@@ -134,7 +135,7 @@ func (s *UpdatableClusterSpec) forRole(role string) containerRoleSpec {
 	return containerRoleSpec{}
 }
 
-func NewUpdatableClusterSpec(ctx context.Context, k8sClient client.Client, spec *weka.WekaClusterSpec, meta *metav1.ObjectMeta, containers []*weka.WekaContainer) (*UpdatableClusterSpec, error) {
+func NewUpdatableClusterSpec(ctx context.Context, k8sClient client.Client, spec *weka.WekaClusterSpec, meta *metav1.ObjectMeta, containers []*weka.WekaContainer, dataServicesCatalog bool) (*UpdatableClusterSpec, error) {
 	safeHashableMap := func(ptr *map[string]string) *util.HashableMap {
 		if ptr == nil {
 			return nil
@@ -256,6 +257,7 @@ func NewUpdatableClusterSpec(ctx context.Context, k8sClient client.Client, spec 
 		NfsHugepages:              nfsHp,
 		SmbwHugepages:             smbwHp,
 		DataServicesHugepages:     dataServicesHp,
+		DataServicesCatalog:       dataServicesCatalog,
 	}, nil
 }
 
@@ -311,11 +313,48 @@ func (r *wekaClusterReconcilerLoop) GetUpgradedCount(containers []*weka.WekaCont
 	return
 }
 
+// catalogSized reports whether data-services pods must carry the catalog sizing: the catalog is enabled on an
+// image that supports it, or its cluster already exists (pods then stay large until it is destroyed). known is
+// false while the image's feature flags are still being fetched.
+func (r *wekaClusterReconcilerLoop) catalogSized(ctx context.Context) (sized, known bool, err error) {
+	if r.catalogCreated() {
+		return true, true, nil
+	}
+	if !r.cluster.Spec.Catalog.IsEnabled() {
+		return false, true, nil
+	}
+
+	flags, err := r.featureFlags(ctx)
+	var waitErr *lifecycle.WaitError
+	if stderrors.As(err, &waitErr) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return flags.CatalogWithoutFe, true, nil
+}
+
+func setDataServicesCatalog(container *weka.WekaContainer, catalog bool) {
+	if container.Spec.DataServicesConfig == nil {
+		if !catalog {
+			return
+		}
+		container.Spec.DataServicesConfig = &weka.DataServicesConfig{}
+	}
+	container.Spec.DataServicesConfig.Catalog = catalog
+}
+
 func (r *wekaClusterReconcilerLoop) HandleSpecUpdates(ctx context.Context) error {
 	cluster := r.cluster
 	containers := r.containers
 
-	updatableSpec, err := NewUpdatableClusterSpec(ctx, r.getClient(), &cluster.Spec, &cluster.ObjectMeta, containers)
+	catalogSized, catalogKnown, err := r.catalogSized(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to resolve catalog sizing")
+	}
+
+	updatableSpec, err := NewUpdatableClusterSpec(ctx, r.getClient(), &cluster.Spec, &cluster.ObjectMeta, containers, catalogSized)
 	if err != nil {
 		return errors.Wrap(err, "failed to create updatable cluster spec")
 	}
@@ -327,6 +366,9 @@ func (r *wekaClusterReconcilerLoop) HandleSpecUpdates(ctx context.Context) error
 	// Preserving whole Spec for more generic approach on status, while being able to update only specific fields on containers
 	return workers.ProcessConcurrently(ctx, containers, 32, func(ctx context.Context, container *weka.WekaContainer) error {
 		if container.Status.LastAppliedSpec == specHash {
+			return nil
+		}
+		if !catalogKnown && container.Spec.Mode == weka.WekaContainerModeDataServices {
 			return nil
 		}
 
@@ -407,6 +449,10 @@ func (r *wekaClusterReconcilerLoop) HandleSpecUpdates(ctx context.Context) error
 		}
 
 		container.Spec.Overrides = overrides
+
+		if role == weka.WekaContainerModeDataServices {
+			setDataServicesCatalog(container, updatableSpec.DataServicesCatalog)
+		}
 
 		targetNetwork := cluster.GetNetworkForRole(role)
 

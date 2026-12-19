@@ -79,6 +79,9 @@ const (
 // PodConfigHashAnnotation records the pod config version (helm podConfigVersion + PodConfigCodeVersion) a pod was built with.
 const PodConfigHashAnnotation = "weka.io/pod-config-hash"
 
+// CatalogSizedAnnotation marks a data-services pod built with the catalog memory.
+const CatalogSizedAnnotation = "weka.io/catalog-sized"
+
 // PodConfigCodeVersion: bump when weka_runtime.py changes or a name stops being compared (an env name removed from pod.go, a volume name dropped from ReservedVolumeNames) — changes the pod compare cannot see; compared only with ENABLE_POD_CONFIG_CODE_VERSION_ROTATION.
 const PodConfigCodeVersion = "1"
 

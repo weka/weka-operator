@@ -10,6 +10,7 @@ import (
 	"time"
 
 	stderrors "errors"
+
 	"github.com/pkg/errors"
 	"github.com/weka/go-lib/pkg/workers"
 	"github.com/weka/go-steps-engine/lifecycle"
@@ -523,6 +524,19 @@ func (r *wekaClusterReconcilerLoop) BuildMissingContainers(ctx context.Context) 
 
 	want := r.desiredRoleCounts(nums, offPathForwarder)
 
+	catalogSized := false
+	if want["data-services"] > 0 {
+		sized, known, err := r.catalogSized(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if known {
+			catalogSized = sized
+		} else {
+			delete(want, "data-services")
+		}
+	}
+
 	// While envoys remain (upgrade to a forwarder image) a forwarder is only wanted on a node whose S3 already runs
 	// the target image; elsewhere the envoy still serves.
 	envoys := discovery.SelectContainersByRole(r.containers, weka.WekaContainerModeEnvoy)
@@ -579,6 +593,7 @@ func (r *wekaClusterReconcilerLoop) BuildMissingContainers(ctx context.Context) 
 		}
 
 		template := allocator.GetWekaClusterTemplate(cluster.Spec.Dynamic)
+		template.DataServicesCatalog = catalogSized
 
 		// clusterCapacity's uniform compute path: inject the planner-derived sizing and pin new containers to
 		// the nodes it reserved, symmetric with drives. Reached only when the planner produced no per-container
@@ -666,12 +681,7 @@ func (r *wekaClusterReconcilerLoop) desiredRoleCounts(nums allocator.IntPerWekaR
 		want["telemetry"] = nums.Compute
 	}
 	if n := nums.DataServices; n > 0 {
-		if cluster.Spec.Dynamic.GetDataServicesFeCores() != 0 {
-			_ = r.RecordEventThrottled(v1.EventTypeWarning, "DataServicesValidationFailed", consts.ActionBuildContainers, //nolint:errcheck // event recording errors are intentionally ignored
-				"dataServicesContainers > 0 requires dataServicesFeCores to be explicitly set to 0; skipping data-services container creation", time.Minute)
-		} else {
-			want["data-services"] = n
-		}
+		want["data-services"] = n
 	}
 	return want
 }

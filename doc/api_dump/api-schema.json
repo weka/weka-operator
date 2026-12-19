@@ -236,18 +236,71 @@
       "description": "CatalogConfig defines configuration for the data catalog service",
       "fields": [
         {
-          "name": "IndexInterval",
-          "jsonName": "indexInterval",
-          "type": "string",
-          "description": "IndexInterval specifies how often the catalog index is updated (e.g., \"1d\", \"1m\")",
+          "name": "Enabled",
+          "jsonName": "enabled",
+          "type": "bool",
+          "description": "Enabled turns the catalog cluster on. Setting it to false destroys the catalog and deletes all its data.",
           "optional": true
         },
         {
-          "name": "RetentionPeriod",
-          "jsonName": "retentionPeriod",
-          "type": "string",
-          "description": "RetentionPeriod specifies how long catalog data is retained (e.g., \"30d\", \"10m\")",
+          "name": "PauseIngestion",
+          "jsonName": "pauseIngestion",
+          "type": "bool",
+          "description": "PauseIngestion stops ingesting every filesystem; the catalog and its data are kept.",
           "optional": true
+        },
+        {
+          "name": "IndexInterval",
+          "jsonName": "indexInterval",
+          "type": "string",
+          "description": "IndexInterval is the spacing of each filesystem's ingests (e.g. \"1d\", \"6h\", \"1d5h\"); WEKA accepts 1 hour to 7 days.",
+          "optional": true
+        },
+        {
+          "name": "Retention",
+          "jsonName": "retention",
+          "type": {
+            "$ref": "#/definitions/CatalogRetention"
+          },
+          "description": "Retention sets how many access points WEKA keeps per tier.",
+          "optional": true
+        }
+      ],
+      "usedBy": [
+        "WekaCluster"
+      ]
+    },
+    "CatalogRetention": {
+      "kind": "struct",
+      "description": "CatalogRetention is WEKA's tiered retention: the newest hours, days, weeks and months whose last access point is\nkept. 0 turns a tier off; WEKA needs at least one tier above 0 and at most 32 points in total.",
+      "fields": [
+        {
+          "name": "KeepHourly",
+          "jsonName": "keepHourly",
+          "type": "int",
+          "optional": true,
+          "pointer": true
+        },
+        {
+          "name": "KeepDaily",
+          "jsonName": "keepDaily",
+          "type": "int",
+          "optional": true,
+          "pointer": true
+        },
+        {
+          "name": "KeepWeekly",
+          "jsonName": "keepWeekly",
+          "type": "int",
+          "optional": true,
+          "pointer": true
+        },
+        {
+          "name": "KeepMonthly",
+          "jsonName": "keepMonthly",
+          "type": "int",
+          "optional": true,
+          "pointer": true
         }
       ],
       "usedBy": [
@@ -1019,6 +1072,13 @@
           "name": "DataServicesFeCores",
           "jsonName": "dataServicesFeCores",
           "type": "int",
+          "optional": true
+        },
+        {
+          "name": "Catalog",
+          "jsonName": "catalog",
+          "type": "bool",
+          "description": "Catalog marks the container as hosting the catalog service and adds its memory.",
           "optional": true
         }
       ],
@@ -5581,6 +5641,7 @@
           "name": "DataServicesFeCores",
           "jsonName": "dataServicesFeCores",
           "type": "int",
+          "description": "Deprecated: ignored by the operator. Kept so existing manifests that set it still apply.",
           "optional": true,
           "pointer": true
         }

@@ -26,3 +26,10 @@ func (r *wekaClusterReconcilerLoop) GetFeatureFlags(ctx context.Context) (*domai
 		},
 	)
 }
+
+func (r *wekaClusterReconcilerLoop) featureFlags(ctx context.Context) (*domain.FeatureFlags, error) {
+	if r.featureFlagsFn != nil {
+		return r.featureFlagsFn(ctx)
+	}
+	return r.GetFeatureFlags(ctx)
+}

@@ -5,6 +5,7 @@ API clients, Kubernetes helpers, node-local services and shared domain types.
 | Area | Source | Responsibility |
 |---|---|---|
 | Weka API | `internal/services/weka.go` | Cluster/container/drive operations and protocol configuration |
+| Catalog CLI | `internal/services/weka_catalog.go` | `weka catalog` wrappers; [catalog.md](../../doc/operator/operations/catalog.md) |
 | Weka helpers | `internal/services/weka_cluster.go`, `weka_container.go`, `cluster_join_ips.go`, `secrets.go` | Cluster and container operations, join addresses, credentials |
 | Node-agent DaemonSet | `internal/node_agent/daemonset.go` | Create/update loop of the operator-managed node-agent DaemonSet; `URL()` builds node-agent request URLs |
 | Operator configuration | `internal/services/configuration_policy_cache.go` | `ConfigurationCache`: operator-wide settings from the configuration WekaPolicy, 30s TTL |

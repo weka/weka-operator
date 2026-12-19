@@ -31,6 +31,9 @@ const (
 	ActionEnsureAwsTerminationHook = "EnsureAwsTerminationHook"
 	ActionDeleteCluster            = "DeleteCluster"
 	ActionApplyLicense             = "ApplyLicense"
+	ActionEnsureCatalogCluster     = "EnsureCatalogCluster"
+	ActionDestroyCatalogCluster    = "DestroyCatalogCluster"
+	ActionEnsureCatalogConfig      = "EnsureCatalogConfig"
 )
 
 // ActionValidateClientVersion is used by wekaclient reconciliation.

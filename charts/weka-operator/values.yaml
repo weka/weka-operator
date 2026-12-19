@@ -936,9 +936,17 @@ admissionPolicies:
   #   # unexpected behavior — recommended to omit the field.
   #   cluster_min_drives_small_advisory:    default  # strict: warn   | relaxed: warn
   #
-  #   # When dataServicesContainers > 0, dataServicesFeCores must be 0.
-  #   # Data services containers must not have frontend cores assigned.
-  #   cluster_dataservices_fe_cores:        default  # strict: error  | relaxed: error
+  #   # When spec.catalog.enabled, dataServicesCores must be 1 (or unset) and
+  #   # dataServicesContainers at least 2. The catalog cluster cannot form otherwise.
+  #   cluster_catalog_requirements:         default  # strict: error  | relaxed: error
+  #
+  #   # When spec.catalog.enabled, warns if dataServicesContainers is below
+  #   # computeContainers. Skipped when computeContainers is unset or planner-managed.
+  #   cluster_catalog_layout:               default  # strict: warn   | relaxed: warn
+  #
+  #   # When spec.catalog.enabled, at least one retention tier must be above 0 and the tiers
+  #   # together must keep at most 32 access points.
+  #   cluster_catalog_retention:            default  # strict: error  | relaxed: error
   #
   #   # When clusterCapacity is set, stripeWidth/redundancyLevel/hotSpare must
   #   # meet the 3+2+0 floor (sw>=3, rl>=2, hs>=0 / hot spare optional). A lower

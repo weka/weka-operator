@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
+	"github.com/weka/weka-operator/internal/pkg/domain"
 	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/exec"
 	"github.com/weka/weka-operator/pkg/util"
@@ -66,6 +67,8 @@ type wekaClusterReconcilerLoop struct {
 	// buildNodeInventoryFn overrides the node-inventory builder for tests (nil => use the real method);
 	// lets a test assert the inventory rebuild is skipped on the steady-state fast path.
 	buildNodeInventoryFn func(ctx context.Context) (map[string]string, []capacityplanner.NodeCapacity, map[string]bool, error)
+	// featureFlagsFn overrides GetFeatureFlags for tests (nil => use the real method).
+	featureFlagsFn func(ctx context.Context) (*domain.FeatureFlags, error)
 }
 
 // GetAllSteps combines all reconciliation steps into a single ordered list

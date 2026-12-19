@@ -9,7 +9,9 @@ import (
 	"github.com/weka/go-steps-engine/lifecycle"
 	"github.com/weka/go-steps-engine/throttling"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
+	"github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1/condition"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,6 +23,8 @@ import (
 	globalconfig "github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/controllers/resources"
+	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -34,6 +38,8 @@ type fakeManagerWithClient struct {
 }
 
 func (f fakeManagerWithClient) GetClient() client.Client { return f.c }
+
+func (f fakeManagerWithClient) GetScheme() *runtime.Scheme { return f.c.Scheme() }
 
 func (f fakeManagerWithClient) GetAPIReader() client.Reader {
 	if f.reader != nil {
@@ -296,7 +302,7 @@ func TestNewUpdatableClusterSpec_AutoFullDrivesDoesNotErrorOnHugepages(t *testin
 	}
 	containers := []*weka.WekaContainer{autoFullDrivesDriveContainer("drive-1", 4, 8192, 1024, 0)}
 
-	updatable, err := NewUpdatableClusterSpec(context.Background(), nil, spec, &metav1.ObjectMeta{}, containers)
+	updatable, err := NewUpdatableClusterSpec(context.Background(), nil, spec, &metav1.ObjectMeta{}, containers, false)
 	if err != nil {
 		t.Fatalf("NewUpdatableClusterSpec on auto-full-drives spec: want no error, got %v", err)
 	}
@@ -421,7 +427,7 @@ func TestNewUpdatableClusterSpec_HashStructSucceedsWithCSIExtraVolumeMap(t *test
 
 	fakeClient := newFakeClient(t)
 
-	updatableSpec, err := NewUpdatableClusterSpec(context.Background(), fakeClient, &cluster.Spec, &cluster.ObjectMeta, nil)
+	updatableSpec, err := NewUpdatableClusterSpec(context.Background(), fakeClient, &cluster.Spec, &cluster.ObjectMeta, nil, false)
 	if err != nil {
 		t.Fatalf("NewUpdatableClusterSpec returned unexpected error: %v", err)
 	}
@@ -811,5 +817,210 @@ func TestFrontendRollOrder_PairStaysTogetherAcrossListOrders(t *testing.T) {
 	want := []string{"s3-a", "fwd-a", "s3-b", "fwd-b", "s3-c", "fwd-c"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("roll order = %v, want %v", got, want)
+	}
+}
+
+func catalogTestCluster(image string, enabled, created bool) *weka.WekaCluster {
+	cluster := &weka.WekaCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cl1", Namespace: "default", UID: "cluster-uid"},
+	}
+	cluster.Spec.Image = image
+	cluster.Spec.Dynamic = &weka.WekaClusterTemplate{DataServicesContainers: 2}
+	if enabled {
+		cluster.Spec.Catalog = &weka.CatalogConfig{Enabled: true}
+	}
+	if created {
+		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
+			Type: condition.CondCatalogClusterCreated, Status: metav1.ConditionTrue, Reason: "Test",
+		})
+	}
+	return cluster
+}
+
+func dataServicesContainer(name string, catalog bool) *weka.WekaContainer {
+	c := &weka.WekaContainer{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+	c.Spec.Mode = weka.WekaContainerModeDataServices
+	c.Spec.NumCores = 1
+	if catalog {
+		c.Spec.DataServicesConfig = &weka.DataServicesConfig{Catalog: true}
+	}
+	return c
+}
+
+func TestCatalogSized(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       bool
+		flag          bool
+		created       bool
+		wantSized     bool
+		cachedFlagSet bool
+	}{
+		{"disabled, not created", false, true, false, false, true},
+		{"disabled, created keeps pods large", false, false, true, true, true},
+		{"enabled, flag set", true, true, false, true, true},
+		{"enabled, flag unset, not created", true, false, false, false, true},
+		{"enabled, flag unset, created", true, false, true, true, true},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			image := "quay.io/weka/catalog-sized-test:" + string(rune('a'+i))
+			if err := services.SetFeatureFlags(context.Background(), image, &domain.FeatureFlags{CatalogWithoutFe: tc.flag}); err != nil {
+				t.Fatalf("SetFeatureFlags: %v", err)
+			}
+			r := newUpgradeLoop(t, catalogTestCluster(image, tc.enabled, tc.created), nil)
+
+			sized, known, err := r.catalogSized(context.Background())
+			if err != nil {
+				t.Fatalf("catalogSized: %v", err)
+			}
+			if !known || sized != tc.wantSized {
+				t.Errorf("catalogSized = (%v, %v), want (%v, true)", sized, known, tc.wantSized)
+			}
+		})
+	}
+}
+
+func flagsStillFetching(context.Context) (*domain.FeatureFlags, error) {
+	return nil, lifecycle.NewWaitError(errors.New("fetching feature flags"))
+}
+
+func TestCatalogSized_FlagsNotKnownYet(t *testing.T) {
+	r := newUpgradeLoop(t, catalogTestCluster("quay.io/weka/catalog-uncached:1", true, false), nil)
+	r.featureFlagsFn = flagsStillFetching
+
+	sized, known, err := r.catalogSized(context.Background())
+	if err != nil {
+		t.Fatalf("catalogSized: %v", err)
+	}
+	if known || sized {
+		t.Errorf("catalogSized = (%v, %v), want (false, false) while flags are being fetched", sized, known)
+	}
+}
+
+func TestCatalogSized_CreatedNeedsNoFlags(t *testing.T) {
+	r := newUpgradeLoop(t, catalogTestCluster("quay.io/weka/catalog-uncached:2", true, true), nil)
+
+	sized, known, err := r.catalogSized(context.Background())
+	if err != nil {
+		t.Fatalf("catalogSized: %v", err)
+	}
+	if !known || !sized {
+		t.Errorf("catalogSized = (%v, %v), want (true, true) — an operator restart must not shrink pods", sized, known)
+	}
+}
+
+func TestNewUpdatableClusterSpec_DataServicesHugepagesIgnoreCatalog(t *testing.T) {
+	tests := []struct {
+		name    string
+		hp      int
+		catalog bool
+		want    int
+	}{
+		{"catalog, 1 core", 0, true, 1600},
+		{"catalog, user hugepages win", 3000, true, 3000},
+		{"no catalog", 0, false, 1600},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &weka.WekaClusterSpec{Dynamic: &weka.WekaClusterTemplate{DataServicesContainers: 2, DataServicesHugepages: tc.hp}}
+
+			got, err := NewUpdatableClusterSpec(context.Background(), nil, spec, &metav1.ObjectMeta{}, nil, tc.catalog)
+			if err != nil {
+				t.Fatalf("NewUpdatableClusterSpec: %v", err)
+			}
+			if got.DataServicesHugepages.Hugepages != tc.want {
+				t.Errorf("DataServicesHugepages = %d, want %d", got.DataServicesHugepages.Hugepages, tc.want)
+			}
+		})
+	}
+}
+
+func getContainer(t *testing.T, r *wekaClusterReconcilerLoop, name string) *weka.WekaContainer {
+	t.Helper()
+	got := &weka.WekaContainer{}
+	if err := r.getClient().Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, got); err != nil {
+		t.Fatalf("Get %s: %v", name, err)
+	}
+	return got
+}
+
+func TestHandleSpecUpdates_SetsCatalogBitAndHugepages(t *testing.T) {
+	cluster := catalogTestCluster("quay.io/weka/catalog-uncached:3", true, true)
+	r := newUpgradeLoop(t, cluster, []*weka.WekaContainer{dataServicesContainer("ds-1", false)})
+
+	if err := r.HandleSpecUpdates(context.Background()); err != nil {
+		t.Fatalf("HandleSpecUpdates: %v", err)
+	}
+
+	got := getContainer(t, r, "ds-1")
+	if got.Spec.DataServicesConfig == nil || !got.Spec.DataServicesConfig.Catalog {
+		t.Errorf("DataServicesConfig.Catalog not set: %+v", got.Spec.DataServicesConfig)
+	}
+	if got.Spec.Hugepages != 1600 {
+		t.Errorf("Hugepages = %d, want 1600", got.Spec.Hugepages)
+	}
+}
+
+func TestHandleSpecUpdates_ClearsCatalogBit(t *testing.T) {
+	cluster := catalogTestCluster("quay.io/weka/catalog-uncached:4", false, false)
+	r := newUpgradeLoop(t, cluster, []*weka.WekaContainer{dataServicesContainer("ds-1", true)})
+
+	if err := r.HandleSpecUpdates(context.Background()); err != nil {
+		t.Fatalf("HandleSpecUpdates: %v", err)
+	}
+
+	got := getContainer(t, r, "ds-1")
+	if got.Spec.DataServicesConfig != nil && got.Spec.DataServicesConfig.Catalog {
+		t.Error("DataServicesConfig.Catalog still set after catalog sizing ended")
+	}
+	if got.Spec.Hugepages != 1600 {
+		t.Errorf("Hugepages = %d, want 1600", got.Spec.Hugepages)
+	}
+}
+
+func TestHandleSpecUpdates_FlagsUnknownSkipsDataServicesOnly(t *testing.T) {
+	cluster := catalogTestCluster("quay.io/weka/catalog-uncached:5", true, false)
+	cluster.Spec.DriversDistService = "https://drivers.example/new"
+	compute := &weka.WekaContainer{ObjectMeta: metav1.ObjectMeta{Name: "compute-1", Namespace: "default"}}
+	compute.Spec.Mode = weka.WekaContainerModeCompute
+	r := newUpgradeLoop(t, cluster, []*weka.WekaContainer{dataServicesContainer("ds-1", true), compute})
+	r.featureFlagsFn = flagsStillFetching
+
+	if err := r.HandleSpecUpdates(context.Background()); err != nil {
+		t.Fatalf("HandleSpecUpdates: %v", err)
+	}
+
+	ds := getContainer(t, r, "ds-1")
+	if ds.Spec.DataServicesConfig == nil || !ds.Spec.DataServicesConfig.Catalog {
+		t.Error("data-services container was touched while flags are unknown — pods would shrink")
+	}
+	if ds.Status.LastAppliedSpec != "" {
+		t.Errorf("data-services LastAppliedSpec = %q, want empty so it retries", ds.Status.LastAppliedSpec)
+	}
+	if got := getContainer(t, r, "compute-1"); got.Spec.DriversDistService != "https://drivers.example/new" {
+		t.Errorf("compute container not updated: DriversDistService = %q", got.Spec.DriversDistService)
+	}
+}
+
+func TestBuildRoleContainers_DataServicesCatalogSizing(t *testing.T) {
+	for _, sized := range []bool{true, false} {
+		cluster := catalogTestCluster("quay.io/weka/catalog-uncached:6", true, sized)
+		r := newUpgradeLoop(t, cluster, nil)
+		template := allocator.GetWekaClusterTemplate(cluster.Spec.Dynamic)
+		template.DataServicesCatalog = sized
+
+		built, skipped, err := r.buildRoleContainers(context.Background(), weka.WekaContainerModeDataServices, 0, 1, template, nil)
+		if err != nil || len(skipped) > 0 || len(built) != 1 {
+			t.Fatalf("buildRoleContainers: built=%d skipped=%v err=%v", len(built), skipped, err)
+		}
+
+		spec := built[0].Spec
+		if spec.Hugepages != 1600 {
+			t.Errorf("sized=%v Hugepages = %d, want 1600", sized, spec.Hugepages)
+		}
+		if got := spec.DataServicesConfig != nil && spec.DataServicesConfig.Catalog; got != sized {
+			t.Errorf("sized=%v DataServicesConfig.Catalog = %v", sized, got)
+		}
 	}
 }

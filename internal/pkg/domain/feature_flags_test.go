@@ -26,6 +26,15 @@ func TestParseFeatureBitmap(t *testing.T) {
 		t.Errorf("only bit 19 should be set: %+v", s3)
 	}
 
+	// 3f1612 (bits 0-5,9,10,12,17,20) as seen on 5.1.60.132; AAAI has bit 20 clear
+	catalog, err := parseFeatureBitmap("PxYS")
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !catalog.CatalogWithoutFe || s3.CatalogWithoutFe {
+		t.Errorf("bit 20 should be set only in the 3f1612 bitmap: %+v %+v", catalog, s3)
+	}
+
 	// A bitmap too short to hold a bit reads it as false rather than failing: that is what an
 	// image predating the flag means.
 	short, err := parseFeatureBitmap("AQ==") // one byte, bits 16/17 are past its end

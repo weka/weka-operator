@@ -19,6 +19,8 @@ spec field wins when non-zero (0 is treated as unset), else the Helm-level defau
 `PROTECTION_REDUNDANCY_LEVEL` / `PROTECTION_HOT_SPARE`, values `protection.*`) fills it. Same helper
 is used in `FormCluster` so validation and formation agree.
 
+Catalog validators: `cluster_catalog_requirements.go` and `cluster_catalog_retention.go` (reject), `cluster_catalog_layout.go` (warn); [catalog.md](../../doc/operator/operations/catalog.md).
+
 Pod syntax rules live in `*_podspec_syntax.go` and shared `podspec_syntax.go`.
 Daemonset (auto-full-drives) pins, minimum nodes, sizing-mode transitions and core limits
 are mapped in `registry.go`; sizing terminology and ownership belong in `doc.go`.

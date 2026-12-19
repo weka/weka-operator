@@ -55,6 +55,7 @@ const (
 	CondVirtualDrivesAdded           = "VirtualDrivesAdded"
 	CondTelemetryConfigured          = "TelemetryConfigured"
 	CondCatalogClusterCreated        = "CatalogClusterCreated"
+	CondCatalogClusterReady          = "CatalogClusterReady"
 	CondJoinedCatalogCluster         = "JoinedCatalogCluster"
 	CondRemovedFromCatalogCluster    = "RemovedFromCatalogCluster"
 	CondCatalogConfigured            = "CatalogConfigured"

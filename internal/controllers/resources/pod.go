@@ -95,6 +95,9 @@ func NewPodFactory(container *weka.WekaContainer, nodeInfo *discovery.DiscoveryN
 func (f *PodFactory) Create(ctx context.Context, podImage *string) (*corev1.Pod, error) {
 	labels := LabelsForWekaPod(f.container)
 	annotations := AnnotationsForWekaPod(f.container.GetAnnotations(), nil)
+	if f.container.Spec.DataServicesConfig != nil && f.container.Spec.DataServicesConfig.Catalog {
+		annotations[consts.CatalogSizedAnnotation] = "true"
+	}
 
 	image := f.container.Spec.Image
 	// podImage overrides the spec image; used when upgrading the weka image isn't allowed.
@@ -1630,26 +1633,17 @@ func (f *PodFactory) setResources(ctx context.Context, pod *corev1.Pod, hgDetail
 	}
 
 	if f.container.Spec.Mode == weka.WekaContainerModeDataServices {
-		feCores := 0
-		if f.container.Spec.DataServicesConfig != nil {
-			feCores = f.container.Spec.DataServicesConfig.DataServicesFeCores
-		}
-
 		managementMemory := 2450
-		perFrontendMemory := 2850 // 5.1.0.8-8.13
-		perFrontendBuffer := 200
 		buffer := 450
 
 		perDataServMemory := 4096 // 4GiB per dataserv process
-		totalDatasrvMemory := buffer + managementMemory + perDataServMemory*f.container.Spec.NumCores + f.container.Spec.AdditionalMemory
+		total := buffer + managementMemory + perDataServMemory*f.container.Spec.NumCores + f.container.Spec.AdditionalMemory
 
-		if feCores > 0 {
-			catalogMemory := 24576 // 24GiB for catalog
-			total := totalDatasrvMemory + (perFrontendMemory+perFrontendBuffer)*feCores + catalogMemory
-			memRequest = fmt.Sprintf("%dMi", total)
-		} else {
-			memRequest = fmt.Sprintf("%dMi", totalDatasrvMemory)
+		if f.container.Spec.DataServicesConfig != nil && f.container.Spec.DataServicesConfig.Catalog {
+			catalogMemory := 16384 // 16GiB for catalog
+			total += catalogMemory
 		}
+		memRequest = fmt.Sprintf("%dMi", total)
 	}
 
 	if weka.IsOffPathSidecarMode(f.container.Spec.Mode) {
