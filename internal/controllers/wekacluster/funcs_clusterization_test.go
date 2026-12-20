@@ -1,6 +1,8 @@
 package wekacluster
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
@@ -115,6 +117,63 @@ func TestFormClusterExpected(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := formClusterExpected(tt.cluster, tt.containers); got != tt.want {
 				t.Errorf("formClusterExpected() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFormClusterMinReady(t *testing.T) {
+	if got := formClusterMinReady(&weka.WekaCluster{}); got != 0 {
+		t.Errorf("new cluster: formClusterMinReady() = %d, want 0 (formClusterMinimums covers it)", got)
+	}
+	expand := &weka.WekaCluster{Spec: weka.WekaClusterSpec{ExpandEndpoints: []string{"10.0.0.1:14000"}}}
+	if got := formClusterMinReady(expand); got != 1 {
+		t.Errorf("expand cluster: formClusterMinReady() = %d, want 1", got)
+	}
+}
+
+// An expand cluster has no per-role minimum and unhealthy containers count as ignored, so without
+// formClusterMinReady a cluster whose containers are all Unhealthy passed with nothing ready.
+func TestInitialContainersReadyExpandNeedsAReadyContainer(t *testing.T) {
+	container := func(mode string, status weka.ContainerStatus) *weka.WekaContainer {
+		return &weka.WekaContainer{
+			Spec:   weka.WekaContainerSpec{Mode: mode},
+			Status: weka.WekaContainerStatus{Status: status},
+		}
+	}
+	tests := []struct {
+		name       string
+		containers []*weka.WekaContainer
+		wantErr    string
+	}{
+		{
+			name: "all unhealthy waits",
+			containers: []*weka.WekaContainer{
+				container(weka.WekaContainerModeDrive, weka.Unhealthy),
+				container(weka.WekaContainerModeCompute, weka.Unhealthy),
+			},
+			wantErr: "not enough containers ready",
+		},
+		{
+			name: "one running and one unhealthy passes",
+			containers: []*weka.WekaContainer{
+				container(weka.WekaContainerModeDrive, weka.Running),
+				container(weka.WekaContainerModeCompute, weka.Unhealthy),
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			loop := &wekaClusterReconcilerLoop{
+				cluster:    &weka.WekaCluster{Spec: weka.WekaClusterSpec{ExpandEndpoints: []string{"10.0.0.1:14000"}}},
+				containers: tt.containers,
+			}
+			err := loop.InitialContainersReady(context.Background())
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("InitialContainersReady() = %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("InitialContainersReady() = %v, want an error containing %q", err, tt.wantErr)
 			}
 		})
 	}
