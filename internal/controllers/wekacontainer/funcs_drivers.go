@@ -305,6 +305,8 @@ type BuiltDriversResult struct {
 	WekaPackNotSupported  bool   `json:"weka_pack_not_supported"`
 	NoWekaDriversHandling bool   `json:"no_weka_drivers_handling"`
 	Err                   string `json:"err"`
+	// Empty in results from builders that predate it; the periodic check then falls back to the CLI.
+	DriverFiles []string `json:"driver_files,omitempty"`
 }
 
 func (r *containerReconcilerLoop) UploadBuiltDrivers(ctx context.Context) error {
@@ -415,6 +417,27 @@ func (r *containerReconcilerLoop) updateDriversBuilderStatus(ctx context.Context
 	return r.updateContainerStatusIfNotEquals(ctx, weka.Building)
 }
 
+// Clients fetch only these files from dist. Checking them by name, rather than through
+// `weka driver download`, keeps the check passing after a dist restart: the restart drops the
+// version's release spec (not persisted) while the files (persisted) stay, and the CLI fails
+// with "missing version" without the spec.
+func driversCheckCommand(results *BuiltDriversResult) (name string, cmd []string) {
+	if len(results.DriverFiles) > 0 {
+		return "CheckDriverFiles", append([]string{"sh", "-c",
+			`cd /opt/weka/dist/drivers && for f in "$@"; do test -s "$f" || { echo "missing $f" >&2; exit 1; }; done`,
+			"sh"}, results.DriverFiles...)
+	}
+	// assuming `weka driver pack` is supported
+	// --from is mandatory: with no distribution server in the environment, /etc/wekaio/dist-servers
+	// or service.conf - none of which the operator populates - the CLI refuses before looking at
+	// the local tree. Pointing it at the dist container's own tree makes the command answer the
+	// question the check is actually asking: are these drivers here to be served?
+	return "DownloadDrivers", []string{"bash", "-ce", fmt.Sprintf(
+		"weka driver download --without-agent --version %s --kernel-signature %s --from file:///opt/weka",
+		results.WekaVersion, results.KernelSignature,
+	)}
+}
+
 // check if we actually can load drivers from dist service
 // trigger re-build + re-upload if not
 func (r *containerReconcilerLoop) uploadedDriversPeriodicCheck(ctx context.Context) error {
@@ -447,24 +470,13 @@ func (r *containerReconcilerLoop) uploadedDriversPeriodicCheck(ctx context.Conte
 		return err
 	}
 
-	// assuming `weka driver pack` is supported
-	// --from is mandatory: with no distribution server in the environment, /etc/wekaio/dist-servers
-	// or service.conf - none of which the operator populates - the CLI refuses before looking at
-	// the local tree. Pointing it at the dist container's own tree makes the command answer the
-	// question the check is actually asking: are these drivers here to be served?
-	downloadCmd := fmt.Sprintf(
-		"weka driver download --without-agent --version %s --kernel-signature %s --from file:///opt/weka",
-		results.WekaVersion, results.KernelSignature,
-	)
-
-	stdout, stderr, err := executor.ExecNamed(ctx, "DownloadDrivers",
-		[]string{"bash", "-ce", downloadCmd},
-	)
+	checkName, checkCmd := driversCheckCommand(results)
+	stdout, stderr, err := executor.ExecNamed(ctx, checkName, checkCmd)
 	if err != nil {
-		err = fmt.Errorf("error downloading drivers: %w, stderr: %s", err, stderr.String())
+		err = fmt.Errorf("error checking drivers on dist: %w, stderr: %s", err, stderr.String())
 		logger.Debug(err.Error())
 
-		// Rebuild only when the CLI itself ran and rejected the request. podexec returns a
+		// Rebuild only when the check itself ran and failed. podexec returns a
 		// wrapped exec.ExitError for a real non-zero remote exit and a plain stream error for
 		// transport failures (target gone, kubelet unreachable, broken stream), which say
 		// nothing about the artifacts and must not wipe a good builder's status.
