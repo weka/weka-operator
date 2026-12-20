@@ -3,7 +3,10 @@
 set -o pipefail
 set -e
 
-if [[ -f /var/run/secrets/weka-operator/operator-user/username ]]; then
+# A caller that names its own identity keeps it: env credentials, or a WEKA_TOKEN file that
+# `weka user login`/`logout` write and remove. ~/.weka/auth-token.json does not count: the operator
+# and weka_runtime.py run as the same pod user, so a login left there would take over their calls.
+if [[ -f /var/run/secrets/weka-operator/operator-user/username && -z "${WEKA_USER}${WEKA_USERNAME}${WEKA_TOKEN}" ]]; then
   export WEKA_USERNAME=`cat /var/run/secrets/weka-operator/operator-user/username`
   export WEKA_PASSWORD=`cat /var/run/secrets/weka-operator/operator-user/password`
   export WEKA_ORG=`cat /var/run/secrets/weka-operator/operator-user/org`
