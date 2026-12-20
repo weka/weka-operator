@@ -60,7 +60,15 @@ func TestClusterMinContainers(t *testing.T) {
 			dynamic:    &weka.WekaClusterTemplate{DriveContainers: 3},
 			expand:     []string{"10.0.0.1:14000"},
 			wantN:      1,
-			wantSubs:   []string{"driveContainers", "pin both driveContainers and computeContainers"},
+			wantSubs:   []string{"driveContainers", "pin both driveContainers and computeContainers", "clusterCapacity"},
+		},
+		{
+			// clusterCapacity sizes the unset role through the planner, not at the form-cluster minimum.
+			name:       "expand cluster with clusterCapacity pinning only one count below the minimum is allowed",
+			minDrive:   5,
+			minCompute: 5,
+			dynamic:    &weka.WekaClusterTemplate{ClusterCapacity: "500TiB", ComputeContainers: 3},
+			expand:     []string{"10.0.0.1:14000"},
 		},
 		{
 			// Unset counts are derived elsewhere and default to these minimums, so admission must not object.
