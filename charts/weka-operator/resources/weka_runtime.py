@@ -4916,6 +4916,14 @@ async def main():
         kernel_signature = get_kernel_signature()
         if not kernel_signature:
             raise Exception("Failed to get kernel signature from built drivers")
+        with open(os.path.join(RELEASE_DIR, f"{version}.spec")) as f:
+            spec = json.load(f)
+        # the kernel-specific zips clients fetch from dist: one per compiled driver
+        driver_files = sorted(
+            f"{name}-{driver['vers']}-{kernel_signature}.zip"
+            for name, driver in spec["containers"]["weka"]["drivers"].items()
+            if "compile_command" in driver
+        )
         write_results({
             "driver_built": True,
             "err": "",
@@ -4924,6 +4932,7 @@ async def main():
             "kernel_signature": kernel_signature,
             "weka_pack_not_supported": False,
             "no_weka_drivers_handling": not WEKA_DRIVERS_HANDLING,
+            "driver_files": driver_files,
         })
         logging.info(f"Build results written for version {version}")
 
