@@ -69,7 +69,9 @@ notice). The two tests run in parallel after it:
   clients-only that fails after about 150 min with a not-Ready backend usually means no
   upgrade-extended rebuilt the WekaCluster on `operator-mq-ci` in that time.
 - The testing service requests one VM cluster at a time (409 `VM_REQUEST_PENDING` while another
-  is still being requested), and retries a busy VM pool for up to 20 min before the request fails.
+  is still being requested). While the VM pool is busy it waits for enough free VMs, without filing
+  anything, for up to 20 min before the request fails. The request is filed for the PR author's WEKA
+  email (the one that matched Slack, see below), so kubeporter sends them its result.
   upgrade-extended then requests again, still trying `operator-mq-ci` every minute, for up to
   90 min in all (`UPGRADE_WAIT_MINUTES`). A VM request whose reply was lost is not filed again: it
   may have claimed VMs under a name the job never got (left to the claim's TTL), so the job then
@@ -146,7 +148,8 @@ The parent names the PR's owner. Resolving them to a real `@` mention takes the 
 their public GitHub one, else the head commit's - and looks it up with `users.lookupByEmail`, which
 needs the optional scope `users:read.email`. Without that scope, with a private
 `users.noreply.github.com` address, or with no Slack account on that address, the line falls back to
-the plain GitHub login.
+the plain GitHub login. The matched email is also the owner of the run's Port VM request; without a
+match the testing service's default owner is used.
 
 Slack is best-effort throughout: every failure is a `::warning::`, never a job verdict.
 

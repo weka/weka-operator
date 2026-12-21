@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Used by ci_gate.yaml and drive_sharing.yaml. Writes step output `mention`: the PR author as a Slack
-# mention, or their plain GitHub login when no Slack account matches. Never fails.
+# mention, or their plain GitHub login when no Slack account matches, and `email`: the address that
+# matched Slack (the author's WEKA email; empty without a match). Never fails.
 # Env: GH_TOKEN, SLACK_BOT_TOKEN, LOGIN, HEAD_SHA, REPO.
 mention="$LOGIN"
+matched=""
 
 # A public profile email that is personal rather than corporate shadows the commit
 # author email, which is the one that actually matches Slack, so try both.
@@ -25,6 +27,7 @@ for email in "${candidates[@]}"; do
   id=$(echo "$response" | jq -r 'if .ok then .user.id // empty else empty end')
   if [[ -n "$id" ]]; then
     mention="<@${id}>"
+    matched=$email
     break
   fi
   error=$(echo "$response" | jq -r '.error // "no match"')
@@ -38,3 +41,4 @@ if [[ "$mention" == "$LOGIN" ]]; then
 fi
 
 echo "mention=$mention" >> "$GITHUB_OUTPUT"
+echo "email=$matched" >> "$GITHUB_OUTPUT"

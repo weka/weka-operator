@@ -60,6 +60,7 @@ jobs:
       blocked: ${{ steps.decide.outputs.blocked }}
       held_layers: ${{ steps.decide.outputs.held_layers }}
       slack_ts: ${{ steps.slack_thread.outputs.thread-ts }}
+      owner_email: ${{ steps.owner.outputs.email }}
     steps:
       - name: Show PR Info
         run: |
@@ -390,6 +391,8 @@ jobs:
       VM_COUNT: 8
       # Port frees the VMs then, should the release step never run: claim, bring-up and the 2 h test.
       VM_TTL_HOURS: 5
+      # Port files the VM request for the PR author, who gets kubeporter's result on Slack.
+      VM_OWNER: ${{ needs.gate.outputs.owner_email }}
       OPERATOR_VERSION: ${{ needs.publish_operator.outputs.operator_version }}
       OPERATOR_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_image_repo }}
       OPERATOR_HELM_IMAGE_REPO: ${{ needs.publish_operator.outputs.operator_helm_image_repo }}
