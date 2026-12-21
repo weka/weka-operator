@@ -70,6 +70,14 @@ spec:
     Backend nodes need hugepages, local NVMe drives and a network reachable by the WEKA containers. On OpenShift,
     hugepages and the WEKA SELinux policy for CSI are configured through MachineConfigs that are not part of this
     bundle; see the documentation at https://github.com/weka/weka-operator.
+
+    ## Permissions
+
+    - The maintenance service account (node agent, driver builds, drive signing) and the CSI service accounts are
+      granted the built-in `privileged` SecurityContextConstraints: they load kernel drivers and mount filesystems on
+      the host.
+    - The CSI controller service account may manage CustomResourceDefinitions, as in the upstream WEKA CSI driver RBAC.
+    - Events are recorded with the `events.k8s.io/v1` API.
   displayName: WEKA Operator
   install:
     spec:
