@@ -85,6 +85,7 @@ func NewNodeAgentDaemonSet(settings *services.NodeAgentSettings, operatorDeploym
 
 	privileged := true
 	runAsNonRoot := false
+	rootUID := int64(0)
 	securityContext := resources.GetSecurityProfile()
 	if securityContext == nil {
 		securityContext = &corev1.PodSecurityContext{}
@@ -142,7 +143,8 @@ func NewNodeAgentDaemonSet(settings *services.NodeAgentSettings, operatorDeploym
 						Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: nodeAgentPort, Protocol: corev1.ProtocolTCP}},
 						Env:             env,
 						VolumeMounts:    mounts,
-						SecurityContext: &corev1.SecurityContext{Privileged: &privileged},
+						// The image runs as non-root; the node agent needs root on the host.
+						SecurityContext: &corev1.SecurityContext{Privileged: &privileged, RunAsUser: &rootUID},
 						Resources:       settings.Resources,
 					}},
 				},
