@@ -167,8 +167,9 @@ func TestSplitContainerDrives(t *testing.T) {
 		{"grow: one drive per type added", 1000, 1000, 2, 4, true, true, fits(false, false), 1, 1, false},
 		{"QLC never fits: its error", 1000, 1000, 1, 16, false, false, fits(false, true), 1, 0, true},
 		{"no slots left", 1000, 0, 1, 0, true, false, fits(false, false), 0, 0, true},
-		// The allocator's partial allocation: TLC alone meets the count when QLC fails on the last try.
-		{"grow: TLC alone meets the count", 4000, 1000, 2, 2, true, false, fits(false, true), 2, 0, false},
+		// TLC alone would meet the drive count when QLC fails on the last try; QLC is still missing.
+		{"grow: TLC alone is not enough", 4000, 1000, 2, 2, true, false, fits(false, true), 2, 0, true},
+		{"new: TLC alone is not enough", 4000, 1000, 2, 16, false, true, fits(false, true), 2, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tlcN, qlcN, err := SplitContainerDrives(tc.tlc, tc.qlc, tc.cores, tc.maxDrives, tc.realloc, tc.enforce, tc.alloc)
