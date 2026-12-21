@@ -57,4 +57,5 @@ LABEL name="weka-operator" \
 COPY LICENSE /licenses/LICENSE
 COPY --from=builder /dist/weka-operator /weka-operator
 COPY --from=builder /dist/weka-capacity /weka-capacity
+USER 65532:65532
 ENTRYPOINT ["/weka-operator"]

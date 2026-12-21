@@ -54,8 +54,6 @@ spec:
           imagePullPolicy: IfNotPresent
           command: ["/bin/sleep"]
           args: ["infinity"]
-          # NB: the operator image runs as root (like the manager container), so we do NOT set
-          # runAsNonRoot here — kubelet would refuse to start it. Matches manager.yaml's container.
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
