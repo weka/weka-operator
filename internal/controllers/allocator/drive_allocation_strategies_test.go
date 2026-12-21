@@ -57,7 +57,7 @@ func TestAllocationStrategyGenerator_EvenDistribution(t *testing.T) {
 				},
 			}
 
-			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.numCores, MinChunkSizeGiB, driveCapacities, tt.numCores*8)
+			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.numCores, driveCapacities, tt.numCores*8)
 
 			done := make(chan struct{})
 			defer close(done)
@@ -99,7 +99,7 @@ func TestAllocationStrategyGenerator_MinChunkConstraint(t *testing.T) {
 
 	// Request capacity that would create drives smaller than minChunkSize
 	// minChunkSize = 384 GiB, so if we request 1000 GiB / 3 cores = 333 GiB per drive (too small)
-	generator := NewAllocationStrategyGenerator(1000, 3, MinChunkSizeGiB, driveCapacities, 3*8)
+	generator := NewAllocationStrategyGenerator(1000, 3, driveCapacities, 3*8)
 
 	done := make(chan struct{})
 	defer close(done)
@@ -128,7 +128,7 @@ func TestAllocationStrategyGenerator_NumCoresConstraint(t *testing.T) {
 
 	// Request very small capacity with high numCores requirement
 	// This will fail because 500 / 5 = 100 GiB per drive, which is < minChunkSize (384 GiB)
-	generator := NewAllocationStrategyGenerator(500, 5, MinChunkSizeGiB, driveCapacities, 5*8)
+	generator := NewAllocationStrategyGenerator(500, 5, driveCapacities, 5*8)
 
 	done := make(chan struct{})
 	defer close(done)
@@ -163,7 +163,7 @@ func TestAllocationStrategyGenerator_StrategyTypes(t *testing.T) {
 
 	// Use capacity for testing even distribution strategies
 	// maxDrives=9 to test a reasonable range
-	generator := NewAllocationStrategyGenerator(6000, 3, MinChunkSizeGiB, driveCapacities, 9)
+	generator := NewAllocationStrategyGenerator(6000, 3, driveCapacities, 9)
 
 	done := make(chan struct{})
 	defer close(done)
@@ -217,7 +217,7 @@ func TestAllocationStrategyGenerator_InsufficientCapacity(t *testing.T) {
 		},
 	}
 
-	generator := NewAllocationStrategyGenerator(10000, 5, MinChunkSizeGiB, driveCapacities, 5*8)
+	generator := NewAllocationStrategyGenerator(10000, 5, driveCapacities, 5*8)
 
 	done := make(chan struct{})
 	defer close(done)
@@ -289,7 +289,7 @@ func TestAllocationStrategyGenerator_CombinedConstraint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.minDrives, MinChunkSizeGiB, driveCapacities, tt.maxDrives)
+			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.minDrives, driveCapacities, tt.maxDrives)
 
 			done := make(chan struct{})
 			defer close(done)
@@ -346,7 +346,7 @@ func TestAllocationStrategyGenerator_AsymmetricTlcQlc(t *testing.T) {
 	maxDrives := numCores * 8 // 24
 
 	// TLC allocation with min=1
-	tlcGenerator := NewAllocationStrategyGenerator(500, 1, MinChunkSizeGiB, driveCapacities, maxDrives)
+	tlcGenerator := NewAllocationStrategyGenerator(500, 1, driveCapacities, maxDrives)
 	done := make(chan struct{})
 
 	var tlcStrategy AllocationStrategy
@@ -368,7 +368,7 @@ func TestAllocationStrategyGenerator_AsymmetricTlcQlc(t *testing.T) {
 	}
 	qlcMax := maxDrives - tlcDrives
 
-	qlcGenerator := NewAllocationStrategyGenerator(1000, qlcMin, MinChunkSizeGiB, driveCapacities, qlcMax)
+	qlcGenerator := NewAllocationStrategyGenerator(1000, qlcMin, driveCapacities, qlcMax)
 	done2 := make(chan struct{})
 
 	var qlcStrategy AllocationStrategy
@@ -418,7 +418,7 @@ func TestAllocationStrategyGenerator_FitToPhysicalFallback(t *testing.T) {
 			},
 		}
 
-		generator := NewAllocationStrategyGenerator(21000, 3, MinChunkSizeGiB, driveCapacities, 24)
+		generator := NewAllocationStrategyGenerator(21000, 3, driveCapacities, 24)
 
 		done := make(chan struct{})
 		defer close(done)
@@ -473,7 +473,7 @@ func TestAllocationStrategyGenerator_FitToPhysicalFallback(t *testing.T) {
 			},
 		}
 
-		generator := NewAllocationStrategyGenerator(21000, 5, MinChunkSizeGiB, driveCapacities, 24)
+		generator := NewAllocationStrategyGenerator(21000, 5, driveCapacities, 24)
 
 		done := make(chan struct{})
 		defer close(done)
@@ -509,7 +509,7 @@ func TestAllocationStrategyGenerator_FitToPhysicalFallback(t *testing.T) {
 			},
 		}
 
-		generator := NewAllocationStrategyGenerator(6000, 3, MinChunkSizeGiB, driveCapacities, 24)
+		generator := NewAllocationStrategyGenerator(6000, 3, driveCapacities, 24)
 
 		done := make(chan struct{})
 		defer close(done)
@@ -550,7 +550,7 @@ func TestAllocationStrategyGenerator_FitToPhysicalFallback(t *testing.T) {
 			},
 		}
 
-		generator := NewAllocationStrategyGenerator(21000, 4, MinChunkSizeGiB, driveCapacities, 32)
+		generator := NewAllocationStrategyGenerator(21000, 4, driveCapacities, 32)
 
 		done := make(chan struct{})
 		defer close(done)
@@ -914,7 +914,7 @@ func TestAllocationStrategyGenerator_MaxDrivesLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			maxDrives := tt.numCores * tt.maxVirtualDrivesPerCore
-			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.numCores, MinChunkSizeGiB, driveCapacities, maxDrives)
+			generator := NewAllocationStrategyGenerator(tt.totalCapacity, tt.numCores, driveCapacities, maxDrives)
 
 			done := make(chan struct{})
 			defer close(done)

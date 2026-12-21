@@ -34,6 +34,11 @@ type NodeCapacity struct {
 	// the node still count against capacity; only new placement must skip it, since a node-pinned leg has no
 	// re-plan path and would otherwise be re-picked the moment a stuck container on it is reaped.
 	IneligibleReason string
+	// TlcDisksGiB / QlcDisksGiB are each disk's free GiB, as the drive allocator counts it. DisksKnown is false
+	// when they are unknown (an allocation on the node is still in progress): the planner then skips the check
+	// that a container's capacity splits into virtual drives on them.
+	TlcDisksGiB, QlcDisksGiB []int
+	DisksKnown               bool
 }
 
 // SortDriveCapacitiesDesc returns a largest-first copy of capacities (never mutates the input). Shared by

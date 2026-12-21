@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
@@ -135,7 +136,7 @@ func TestAggregateContainerResources_Drives(t *testing.T) {
 	if want := 2 * perContainerCores * capacityplanner.HugepagesPerCoreMiB; res.hugepages["n1"] != want {
 		t.Errorf("n1 hugepages = %d, want %d", res.hugepages["n1"], want)
 	}
-	// ComputeMemoryFootprintMiB(6, cons) = 8000 + 6*3000 = 26000, times 2 containers = 52000.
+	// DriveMemoryMiB(6, 0, 0) = 8000 + 6*3000 = 26000, times 2 containers = 52000.
 	if want := 52000; res.memory["n1"] != want {
 		t.Errorf("n1 memory = %d, want %d", res.memory["n1"], want)
 	}
@@ -172,8 +173,8 @@ func TestAggregateContainerResources_ComputeAndOther(t *testing.T) {
 	if want := 19572 + 2962; res.hugepages["h6-9-b"] != want {
 		t.Errorf("h6-9-b hugepages = %d, want %d (compute+ssdproxy; 1Gi excluded)", res.hugepages["h6-9-b"], want)
 	}
-	// ComputeMemoryFootprintMiB(8, cons) = 8000 + 8*3000 = 32000.
-	if want := 32000; res.memory["h6-9-b"] != want {
+	// The compute pod's request, ComputeMemoryMiB(8, 0) = 6700 + 8*5200 = 48300.
+	if want := 48300; res.memory["h6-9-b"] != want {
 		t.Errorf("h6-9-b memory = %d, want %d (compute footprint)", res.memory["h6-9-b"], want)
 	}
 	if res.cores["h6-9-c"] != 4+1 || res.hugepages["h6-9-c"] != 1500 {
@@ -530,7 +531,7 @@ func TestNodeInventory_PinnedAutoFullDrivesDriveContainerNoPodReducesHeadroom(t 
 	if n1cap.AvailableHugepagesMiB != wantHP {
 		t.Errorf("n1 AvailableHugepagesMiB = %d, want %d (pinned auto-full-drives drive container's spec hugepages must be charged with no pod)", n1cap.AvailableHugepagesMiB, wantHP)
 	}
-	// ComputeMemoryFootprintMiB(6, cons) = 8000 + 6*3000 = 26000; 524288 - 26000 = 498288.
+	// DriveMemoryMiB(6, 0, 0) = 8000 + 6*3000 = 26000; 524288 - 26000 = 498288.
 	if want := 498288; n1cap.AvailableMemoryMiB != want {
 		t.Errorf("n1 AvailableMemoryMiB = %d, want %d (pinned auto-full-drives drive container's spec memory must be charged with no pod)", n1cap.AvailableMemoryMiB, want)
 	}
@@ -565,8 +566,8 @@ func TestNodeInventory_PinnedComputeContainerNoPodReducesHeadroom(t *testing.T) 
 	if n1cap.AvailableHugepagesMiB != wantHP {
 		t.Errorf("n1 AvailableHugepagesMiB = %d, want %d (pinned compute container's spec hugepages must be charged with no pod)", n1cap.AvailableHugepagesMiB, wantHP)
 	}
-	// 524288 - ComputeMemoryFootprintMiB(8, cons) = 524288 - 32000 = 492288.
-	if want := 492288; n1cap.AvailableMemoryMiB != want {
+	// 524288 - ComputeMemoryMiB(8, 0) = 524288 - 48300 = 475988.
+	if want := 475988; n1cap.AvailableMemoryMiB != want {
 		t.Errorf("n1 AvailableMemoryMiB = %d, want %d (pinned compute container's spec memory must be charged with no pod)", n1cap.AvailableMemoryMiB, want)
 	}
 }
@@ -601,7 +602,7 @@ func TestNodeInventory_PinnedAutoFullDrivesDriveContainerUnscheduledPodStillChar
 	if n1cap.AvailableHugepagesMiB != wantHP {
 		t.Errorf("n1 AvailableHugepagesMiB = %d, want %d (unscheduled pod must not suppress the spec charge)", n1cap.AvailableHugepagesMiB, wantHP)
 	}
-	// 524288 - ComputeMemoryFootprintMiB(6, cons) = 524288 - 26000 = 498288.
+	// 524288 - DriveMemoryMiB(6, 0, 0) = 524288 - 26000 = 498288.
 	if want := 498288; n1cap.AvailableMemoryMiB != want {
 		t.Errorf("n1 AvailableMemoryMiB = %d, want %d (unscheduled pod must not suppress the spec charge)", n1cap.AvailableMemoryMiB, want)
 	}
@@ -639,7 +640,7 @@ func TestNodeInventory_PinnedAutoFullDrivesDriveContainerScheduledIsChargedFromS
 		t.Errorf("n1 AvailableHugepagesMiB = %d, want %d (spec's 9600MiB, not the pod's 2000 and not both)",
 			n1cap.AvailableHugepagesMiB, want)
 	}
-	// ComputeMemoryFootprintMiB: MemoryBaseMiB(8000) + NumCores(6)*MemoryPerCoreMiB(3000) = 26000.
+	// DriveMemoryMiB: MemoryBaseMiB(8000) + NumCores(6)*MemoryPerCoreMiB(3000) = 26000.
 	if want := 524288 - 26000; n1cap.AvailableMemoryMiB != want {
 		t.Errorf("n1 AvailableMemoryMiB = %d, want %d (spec's 26000MiB, not the pod's 5000 and not both)",
 			n1cap.AvailableMemoryMiB, want)
@@ -686,7 +687,7 @@ func TestAggregateContainerResources_AutoFullDrivesDriveContainerSkipsEmptyNodeA
 
 // TestAggregateContainerResources_SharingDriveContainerUnchangedByAutoFullDrivesFix verifies the auto-full-drives spec-charge
 // fix left the drive-sharing path untouched: hugepages/memory still come from RequiredDriveResources
-// (capacity-derived), never from the auto-full-drives-only spec2MiHugepages/ComputeMemoryFootprintMiB formula.
+// (capacity-derived), never from the auto-full-drives-only spec2MiHugepages/DriveMemoryMiB formula.
 func TestAggregateContainerResources_SharingDriveContainerUnchangedByAutoFullDrivesFix(t *testing.T) {
 	cons := testCons()
 	sharing := ownedDriveContainer("cluster-me", "n1", 100*tib, 1, 4) // tlc=20TiB, qlc=80TiB
@@ -1384,3 +1385,67 @@ func TestCollect_PinnedAutoFullDrivesDriveContainer_NodeDetailsUsedPlusFreeEqual
 // Node eligibility classification (cordoned/not ready/untolerated taint) is exercised in
 // internal/controllers/resources/node_test.go: resources.NodeIneligibleReason is the single shared
 // predicate this package's NodeInventory/ExploreNodes all call into.
+
+// A drive-sharing container is charged what its pod requests, or what its capacity needs if that is more.
+func TestAggregateContainerResources_SharedDriveChargedByPodOrCapacity(t *testing.T) {
+	cons := testCons()
+	// driveCores=4 on 3,000 GiB TLC: capacity alone needs 1 core, the pod requests 4.
+	pinned := ownedDriveContainer("", "n1", 3000, 1, 0)
+	pinned.Spec.NumCores, pinned.Spec.Hugepages = 4, 4*capacityplanner.HugepagesPerCoreMiB
+	// Grown to 8,000 GiB (2 cores) before its pod was resized from 1 core.
+	grown := ownedDriveContainer("", "n2", 8000, 1, 0)
+	grown.Spec.NumCores, grown.Spec.Hugepages = 1, capacityplanner.HugepagesPerCoreMiB
+	grown.Spec.ExtraCores, grown.Spec.AdditionalMemory = 1, 1000 // the pod's extras apply at any core count
+	res, _ := aggregateContainerResources([]weka.WekaContainer{pinned, grown}, cons, nil)
+	for _, tc := range []struct {
+		node           string
+		hugepages, mem int
+	}{
+		{"n1", 4 * capacityplanner.HugepagesPerCoreMiB, capacityplanner.DriveMemoryMiB(4, 0, 0)},
+		{"n2", 2 * capacityplanner.HugepagesPerCoreMiB, capacityplanner.DriveMemoryMiB(2+1, 0, 1000)},
+	} {
+		if res.hugepages[tc.node] != tc.hugepages || res.memory[tc.node] != tc.mem {
+			t.Errorf("%s: hugepages %d memory %d, want %d and %d", tc.node, res.hugepages[tc.node], res.memory[tc.node], tc.hugepages, tc.mem)
+		}
+	}
+}
+
+// A node's free space per disk is its capacity less the virtual drives on it, and only disks that can take
+// a virtual drive count toward its capacity. While a container's allocation is still pending, the disks are
+// not known and its capacity comes from the container specs alone.
+func TestNodeInventory_PerDiskFreeSpace(t *testing.T) {
+	cons := testCons()
+	disks := []domain.SharedDriveInfo{{PhysicalUUID: "a", Serial: "a", CapacityGiB: 1000, Type: "TLC"}, {PhysicalUUID: "b", Serial: "b", CapacityGiB: 1000, Type: "TLC"}}
+	other := ownedDriveContainer("", "n1", 700, 1, 0)
+	other.Name, other.Namespace = "other", "default"
+	other.Status.Allocations = &weka.ContainerAllocations{VirtualDrives: []weka.VirtualDrive{{PhysicalUUID: "a", CapacityGiB: 700, Type: "TLC"}}}
+	pending := other.DeepCopy()
+	pending.Status.Allocations = nil
+	// Being deleted: its drives still hold disk a, but like its capacity they count as freed.
+	deleting := other.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp, deleting.Finalizers = &now, []string{"x"}
+
+	for name, tc := range map[string]struct {
+		c      *weka.WekaContainer
+		tlcGiB int
+		disks  []int
+		known  bool
+	}{
+		"allocated": {&other, 1000, []int{300, 1000}, true}, // disk a's 300 GiB left can't take a 384 GiB drive
+		"pending":   {pending, 1300, []int{1000, 1000}, false},
+		"deleting":  {deleting, 2000, []int{1000, 1000}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n1 := sharedDrivesNode(t, "n1", disks)
+			_, inv, _, err := NewCollector(newInventoryTestClient(t, n1, tc.c)).NodeInventory(context.Background(), &weka.WekaCluster{ObjectMeta: metav1.ObjectMeta{Name: "me"}}, nil, cons)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := invByName(inv)["n1"]
+			if got.TlcGiB != tc.tlcGiB || !slices.Equal(got.TlcDisksGiB, tc.disks) || got.DisksKnown != tc.known {
+				t.Fatalf("TlcGiB %d disks %v known %v, want %d %v %v", got.TlcGiB, got.TlcDisksGiB, got.DisksKnown, tc.tlcGiB, tc.disks, tc.known)
+			}
+		})
+	}
+}

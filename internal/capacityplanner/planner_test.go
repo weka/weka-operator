@@ -69,7 +69,7 @@ func netCompute(inv []NodeCapacity, existingCompute []ExistingComputeContainer, 
 		}
 		out[i].AllocatableCPU = max(0, out[i].AllocatableCPU-ec.NumCores)
 		out[i].AvailableHugepagesMiB = max(0, out[i].AvailableHugepagesMiB-ec.HugepagesMiB)
-		out[i].AvailableMemoryMiB = max(0, out[i].AvailableMemoryMiB-ComputeMemoryFootprintMiB(ec.NumCores, cons))
+		out[i].AvailableMemoryMiB = max(0, out[i].AvailableMemoryMiB-ComputeMemoryMiB(ec.NumCores, 0))
 	}
 	return out
 }
@@ -5047,5 +5047,70 @@ func Test_CoresRefusal_ShortPoolAloneLast(t *testing.T) {
 	}
 	if withQlc != 6 {
 		t.Fatalf("want QLC on 6 containers, got %d:\n%s", withQlc, layout(plan))
+	}
+}
+
+// The planner reserves what the pods it plans will request: extra cores, added memory, an explicit
+// hugepages figure, and the compute pod's own memory.
+func Test_PodRequests_ChargedForNewContainers(t *testing.T) {
+	s := testScheme()
+	desired := DesiredCapacity{TlcRawGiB: 6 * 2000} // one 1-core TLC container per node
+	computeInv := nodes(6, 0, 0, 64, "c")
+	plan := func(inv []NodeCapacity, cons *CapacityConstraints) CapacityPlan {
+		return PlanCapacity(desired, s, nil, nil, append(inv, computeInv...), allEligible(computeInv), cons)
+	}
+	driveNodes := func(edit func(*NodeCapacity)) []NodeCapacity {
+		inv := nodes(6, 5000, 0, 64, "n")
+		for i := range inv {
+			edit(&inv[i])
+		}
+		return inv
+	}
+	for _, tc := range []struct {
+		name    string
+		inv     []NodeCapacity
+		set     func(*CapacityConstraints)
+		refused string // "" when the plan fits
+	}{
+		// non-HT dedicated: 1 core + 1 management CPU = 2; driveExtraCores=2 makes it 4.
+		{"fits without extra cores", driveNodes(func(n *NodeCapacity) { n.AllocatableCPU = 2 }), func(*CapacityConstraints) {}, ""},
+		{"driveExtraCores", driveNodes(func(n *NodeCapacity) { n.AllocatableCPU = 3 }), func(c *CapacityConstraints) { c.DriveExtraCores = 2 }, "cores"},
+		// 8,000 + 3,000 = 11,000 MiB; additionalMemory adds 5,000.
+		{"drive additionalMemory", driveNodes(func(n *NodeCapacity) { n.AvailableMemoryMiB = 14000 }), func(c *CapacityConstraints) { c.DriveAdditionalMemoryMiB = 5000 }, "memory"},
+		{"driveExtraCores memory", driveNodes(func(n *NodeCapacity) { n.AvailableMemoryMiB = 14000 }), func(c *CapacityConstraints) { c.DriveExtraCores = 2 }, "memory"},
+		// Formula: 1,600 MiB per core; an explicit 10,000 MiB is what the pod requests.
+		{"driveHugepages above the formula", driveNodes(func(n *NodeCapacity) { n.AvailableHugepagesMiB = 9000 }), func(c *CapacityConstraints) { c.DriveHugepagesMiB = 10000 }, "hugepages"},
+		{"driveHugepages below the formula", driveNodes(func(*NodeCapacity) {}), func(c *CapacityConstraints) { c.DriveHugepagesMiB = 1000 }, "driveHugepages=1000 MiB is below the 1600 MiB a drive container's cores need (cores: 1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cons := testCons()
+			tc.set(cons)
+			p := plan(tc.inv, cons)
+			if tc.refused == "" {
+				if p.Infeasible != "" {
+					t.Fatalf("want feasible, got %q", p.Infeasible)
+				}
+				return
+			}
+			if !strings.Contains(p.Infeasible, tc.refused) {
+				t.Fatalf("want refused for %q, got infeasible=%q\n%s", tc.refused, p.Infeasible, layout(p))
+			}
+		})
+	}
+
+	// Compute: six 1-core compute pods (one per TLC core) request 6,700 + 5,200 = 11,900 MiB each.
+	inv := nodes(6, 5000, 0, 64, "n")
+	tight := nodes(6, 0, 0, 64, "c")
+	for i := range tight {
+		tight[i].AvailableMemoryMiB = 11000
+	}
+	p := PlanCapacity(desired, s, nil, nil, append(inv, tight...), allEligible(tight), testCons())
+	if !strings.Contains(p.Infeasible, "compute") || !strings.Contains(p.Infeasible, "memory") {
+		t.Fatalf("want compute refused for memory, got %q", p.Infeasible)
+	}
+	cons := testCons()
+	cons.ComputeHugepagesMiB = 1 << 29 // above every test node's hugepages
+	if p := plan(inv, cons); !strings.Contains(p.Infeasible, "compute") {
+		t.Fatalf("want compute refused for its explicit hugepages, got %q", p.Infeasible)
 	}
 }

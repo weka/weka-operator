@@ -66,17 +66,17 @@ func CPURequestCores(spec *weka.WekaContainerSpec, topo NodeCPUTopology) int {
 	return totalNumCores
 }
 
-// cpuModel returns the per-data-core physical CPU multiplier and the per-container base (management core)
-// the planner charges when placing a FRESH container, where only a data-core count and the role's target
+// cpuModel returns the per-data-core physical CPU multiplier and the per-container base (management core plus
+// extraCores) the planner charges when placing a FRESH container, where only a data-core count and the role's target
 // cpuPolicy exist (no spec). The coefficients are SAMPLED from CPURequestCores — the single CPU-request
 // encoding — at 1 and 2 data cores, so this projection cannot drift from the real pod request. The
 // fullPcpusOnly odd-core +1 rounding is intentionally NOT modeled here (a ≤1-CPU/odd-container
 // approximation the incremental placement can't cheaply re-derive; sampling with it stripped keeps the
 // slope linear); it is exact for existing containers via CPURequestCores and fullPcpusOnly is off by
 // default.
-func cpuModel(policy weka.CpuPolicy, topo NodeCPUTopology) (perCore, base int) {
+func cpuModel(policy weka.CpuPolicy, topo NodeCPUTopology, extraCores int) (perCore, base int) {
 	t := NodeCPUTopology{IsHt: topo.IsHt}
-	spec := weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive, CpuPolicy: policy, NumCores: 1}
+	spec := weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive, CpuPolicy: policy, NumCores: 1, ExtraCores: extraCores}
 	c1 := CPURequestCores(&spec, t)
 	spec.NumCores = 2
 	c2 := CPURequestCores(&spec, t)

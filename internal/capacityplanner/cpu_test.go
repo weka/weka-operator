@@ -72,14 +72,17 @@ func TestCPURequestCores_ManualExplicit(t *testing.T) {
 
 func TestCpuModel_MatchesCPURequestCores(t *testing.T) {
 	// For the auto/dedicated/dedicated_ht cases backends use, perCore*dataCores+base must equal
-	// CPURequestCores (ExtraCores=0, no fullPcpus rounding).
+	// CPURequestCores (no fullPcpus rounding), extra cores included.
 	for _, topo := range []NodeCPUTopology{{IsHt: true}, {IsHt: false}} {
-		perCore, base := cpuModel(weka.CpuPolicyAuto, topo)
-		for _, dataCores := range []int{1, 2, 5, 12} {
-			want := CPURequestCores(&weka.WekaContainerSpec{Mode: weka.WekaContainerModeDrive, NumCores: dataCores, CpuPolicy: weka.CpuPolicyAuto}, topo)
-			got := perCore*dataCores + base
-			if got != want {
-				t.Fatalf("cpuModel(auto,ht=%v): %d*%d+%d=%d, CPURequestCores=%d", topo.IsHt, perCore, dataCores, base, got, want)
+		for _, extra := range []int{0, 2} {
+			perCore, base := cpuModel(weka.CpuPolicyAuto, topo, extra)
+			for _, mode := range []string{weka.WekaContainerModeDrive, weka.WekaContainerModeCompute} {
+				for _, dataCores := range []int{1, 2, 5, 12} {
+					want := CPURequestCores(&weka.WekaContainerSpec{Mode: mode, NumCores: dataCores, ExtraCores: extra, CpuPolicy: weka.CpuPolicyAuto}, topo)
+					if got := perCore*dataCores + base; got != want {
+						t.Fatalf("cpuModel(auto,ht=%v,extra=%d) %s: %d*%d+%d=%d, CPURequestCores=%d", topo.IsHt, extra, mode, perCore, dataCores, base, got, want)
+					}
+				}
 			}
 		}
 	}

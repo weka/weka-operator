@@ -55,14 +55,15 @@ type DesiredCapacity struct {
 	DriveCores      int
 }
 
-// CapacityConstraints bundles the immutable sizing knobs. Per-core capacity caps come from config; the
-// ≤N-virtual-drives-per-core limit is enforced later, at drive-allocation time in the container allocator.
+// CapacityConstraints bundles the immutable sizing knobs. Per-core capacity caps come from config.
 type CapacityConstraints struct {
 	TlcCapacityPerCoreGiB int
 	QlcCapacityPerCoreGiB int
 	MinChunkSizeGiB       int
 	// EnforceMinDrivesPerTypePerCore mirrors the allocator's per-type minimum (see MinCapacityShortfall).
 	EnforceMinDrivesPerTypePerCore bool
+	// MaxVirtualDrivesPerCore is the allocator's limit on a container's virtual drives per core.
+	MaxVirtualDrivesPerCore int
 	// ImbalanceFactor gates the heterogeneous "balanced fresh" growth fallback (detectImbalance): when a
 	// fresh per-FD chunk would be >= ImbalanceFactor × the existing per-FD average, abandon the dwarfed
 	// existing FDs for a fresh uniform layout instead. <= 0 disables the fallback.
@@ -106,6 +107,11 @@ type CapacityConstraints struct {
 	// FullPcpusOnly to project physical CPU (see cpuModel in cpu.go). Empty resolves to dedicated_ht on
 	// HT nodes, where a data core costs 2 physical CPUs.
 	CpuPolicy weka.CpuPolicy
+	// The cluster template's per-pod settings beyond cores (see allocator.ApplyClusterSpecOverrides): extra
+	// cores, added memory, and an explicit per-container hugepages figure (0 = the formula).
+	DriveExtraCores, ComputeExtraCores                   int
+	DriveAdditionalMemoryMiB, ComputeAdditionalMemoryMiB int
+	DriveHugepagesMiB, ComputeHugepagesMiB               int
 
 	// fitBySummedRoom fits an FD by its hosts' summed room instead of each host's even share; placement
 	// then rolls back an FD whose hosts cannot split it. Set only by PlanCapacity's fallback.
@@ -122,6 +128,10 @@ type ExistingContainer struct {
 	QlcGiB      int
 	NumCores    int
 	Unscheduled bool // pod not yet scheduled — counted as committed capacity but not grown
+	// VirtualDrives is how many virtual drives it holds; a grow gets only the drive slots left, and adds per
+	// type its new capacity less what that type's drives already hold.
+	VirtualDrives                    int
+	AllocatedTlcGiB, AllocatedQlcGiB int
 }
 
 // ExistingComputeContainer is the planner's view of one of THIS cluster's healthy compute containers;
@@ -130,6 +140,7 @@ type ExistingComputeContainer struct {
 	Name         string
 	Node         string // GetNodeAffinity(); "" when unknown
 	NumCores     int
+	ExtraCores   int
 	HugepagesMiB int
 	Unscheduled  bool
 }
@@ -237,9 +248,9 @@ func (ns *nodeState) topo() NodeCPUTopology {
 }
 
 // cpuCost returns the PHYSICAL CPU a container of dataCores reserves under cpuPolicy. includeBase adds
-// the per-container management core (once per NEW container).
-func (ns *nodeState) cpuCost(policy weka.CpuPolicy, dataCores int, includeBase bool) int {
-	perCore, base := cpuModel(policy, ns.topo())
+// the per-container management core and extraCores (once per NEW container).
+func (ns *nodeState) cpuCost(policy weka.CpuPolicy, extraCores, dataCores int, includeBase bool) int {
+	perCore, base := cpuModel(policy, ns.topo(), extraCores)
 	c := perCore * dataCores
 	if includeBase {
 		c += base
@@ -248,14 +259,14 @@ func (ns *nodeState) cpuCost(policy weka.CpuPolicy, dataCores int, includeBase b
 }
 
 // dataCoresFit returns how many DATA cores still fit in remaining physical CPU under policy.
-func (ns *nodeState) dataCoresFit(policy weka.CpuPolicy, includeBase bool) int {
-	return ns.dataCoresCapacity(policy, 0, includeBase)
+func (ns *nodeState) dataCoresFit(policy weka.CpuPolicy, extraCores int, includeBase bool) int {
+	return ns.dataCoresCapacity(policy, extraCores, 0, includeBase)
 }
 
 // dataCoresCapacity is dataCoresFit plus extraCPU physical CPU reclaimed from a container the caller
 // will keep hosting (a frozen/grown existing compute); extraCPU=0 reduces to plain headroom.
-func (ns *nodeState) dataCoresCapacity(policy weka.CpuPolicy, extraCPU int, includeBase bool) int {
-	perCore, base := cpuModel(policy, ns.topo())
+func (ns *nodeState) dataCoresCapacity(policy weka.CpuPolicy, extraCores, extraCPU int, includeBase bool) int {
+	perCore, base := cpuModel(policy, ns.topo(), extraCores)
 	avail := ns.coresFree + extraCPU
 	if includeBase {
 		avail -= base
@@ -290,18 +301,27 @@ func (ns *nodeState) nodeHeadroomBinding(p poolKind, cons *CapacityConstraints, 
 	}
 	headroom, binding = ns.poolFree(p), "drive capacity"
 	// coresFree is physical CPU; convert to drive DATA cores before comparing as pool capacity.
-	if coreCap := ns.dataCoresFit(cons.CpuPolicy, includeBase) * perCap; coreCap < headroom {
+	if coreCap := ns.dataCoresFit(cons.CpuPolicy, cons.DriveExtraCores, includeBase) * perCap; coreCap < headroom {
 		headroom, binding = coreCap, "cores"
 	}
-	if hpPerCore := cons.driveHugepagesPerCoreMiB(); hpPerCore > 0 {
-		if hpCap := (ns.hugepagesMiB / hpPerCore) * perCap; hpCap < headroom {
+	if hpPerCore, hpBase := cons.driveHugepagesModel(); hpPerCore > 0 || hpBase > 0 {
+		hp, hpCap := ns.hugepagesMiB, headroom
+		if includeBase {
+			hp -= hpBase
+		}
+		if hp < 0 {
+			hpCap = 0
+		} else if hpPerCore > 0 {
+			hpCap = (hp / hpPerCore) * perCap
+		}
+		if hpCap < headroom {
 			headroom, binding = hpCap, "hugepages"
 		}
 	}
 	if cons.MemoryPerCoreMiB > 0 {
 		mem := ns.memoryMiB
 		if includeBase {
-			mem -= cons.MemoryBaseMiB
+			mem -= cons.driveMemoryBaseMiB()
 		}
 		if memCap := (mem / cons.MemoryPerCoreMiB) * perCap; memCap < headroom {
 			headroom, binding = memCap, "memory"
@@ -322,11 +342,13 @@ func (ns *nodeState) consume(p poolKind, gGiB int, cons *CapacityConstraints, in
 	} else {
 		ns.qlcFree -= gGiB
 	}
-	ns.coresFree -= ns.cpuCost(cons.CpuPolicy, cores, includeBase)
-	ns.hugepagesMiB -= cores * cons.driveHugepagesPerCoreMiB()
+	ns.coresFree -= ns.cpuCost(cons.CpuPolicy, cons.DriveExtraCores, cores, includeBase)
+	hpPerCore, hpBase := cons.driveHugepagesModel()
+	ns.hugepagesMiB -= cores * hpPerCore
 	ns.memoryMiB -= cores * cons.MemoryPerCoreMiB
 	if includeBase {
-		ns.memoryMiB -= cons.MemoryBaseMiB
+		ns.hugepagesMiB -= hpBase
+		ns.memoryMiB -= cons.driveMemoryBaseMiB()
 	}
 }
 
@@ -339,11 +361,13 @@ func (ns *nodeState) unconsume(p poolKind, gGiB int, cons *CapacityConstraints, 
 	} else {
 		ns.qlcFree += gGiB
 	}
-	ns.coresFree += ns.cpuCost(cons.CpuPolicy, cores, includeBase)
-	ns.hugepagesMiB += cores * cons.driveHugepagesPerCoreMiB()
+	ns.coresFree += ns.cpuCost(cons.CpuPolicy, cons.DriveExtraCores, cores, includeBase)
+	hpPerCore, hpBase := cons.driveHugepagesModel()
+	ns.hugepagesMiB += cores * hpPerCore
 	ns.memoryMiB += cores * cons.MemoryPerCoreMiB
 	if includeBase {
-		ns.memoryMiB += cons.MemoryBaseMiB
+		ns.hugepagesMiB += hpBase
+		ns.memoryMiB += cons.driveMemoryBaseMiB()
 	}
 }
 
@@ -354,9 +378,9 @@ func (ns *nodeState) reserveCores(cores int, cons *CapacityConstraints) bool {
 	if cores <= 0 {
 		return true
 	}
-	hpPerCore := cons.driveHugepagesPerCoreMiB()
+	hpPerCore, _ := cons.driveHugepagesModel()
 	// No per-container base — already charged when the container was consumed.
-	cpuNeed := ns.cpuCost(cons.CpuPolicy, cores, false)
+	cpuNeed := ns.cpuCost(cons.CpuPolicy, 0, cores, false)
 	if ns.coresFree < cpuNeed ||
 		(hpPerCore > 0 && ns.hugepagesMiB < cores*hpPerCore) ||
 		(cons.MemoryPerCoreMiB > 0 && ns.memoryMiB < cores*cons.MemoryPerCoreMiB) {
@@ -578,7 +602,26 @@ func planCapacity(
 			setInfeasible(&plan, &InfeasibilityReport{Reason: reason, Binding: "driveCores", Fixes: fixes})
 			return plan, coresShort(g.NewTlcGiB, g.NewQlcGiB, cons)
 		}
-		g.NewCores = max(cores, current[name].NumCores) // the operator never lowers a container's cores
+		e := current[name]
+		g.NewCores = max(cores, e.NumCores) // the operator never lowers a container's cores
+		if ns := states[e.Node]; ns != nil {
+			tlcAdd, qlcAdd := max(0, g.NewTlcGiB-e.AllocatedTlcGiB), max(0, g.NewQlcGiB-e.AllocatedQlcGiB)
+			split, why := splitCores(&ns.nc, tlcAdd, qlcAdd, e.VirtualDrives, g.NewCores, desired.DriveCores > 0, cons)
+			if why == "" && split > g.NewCores && !ns.reserveCores(split-g.NewCores, cons) {
+				why = fmt.Sprintf("it needs %d cores for enough drive slots, and the node lacks the cores/hugepages/memory for them", split)
+			}
+			if why != "" {
+				setInfeasible(&plan, &InfeasibilityReport{
+					Reason: fmt.Sprintf("drive container %s on node %s: %s", name, e.Node, why), Binding: "drive capacity", Fixes: fixesDiskSplit(desired.DriveCores > 0),
+				})
+				return plan, "cores"
+			}
+			g.NewCores = split
+		}
+		if refused := driveHugepagesShort(g.NewCores, cons); refused != nil {
+			setInfeasible(&plan, refused)
+			return plan, "cores"
+		}
 		plan.Grow = append(plan.Grow, *g)
 	}
 
@@ -681,14 +724,27 @@ func checkNewContainer(n *NewContainer, ns *nodeState, pinnedCores int, cons *Ca
 			Fixes:   fixes,
 		}, binding
 	}
+	if ns != nil {
+		split, why := splitCores(&ns.nc, n.TlcGiB, n.QlcGiB, 0, cores, pinnedCores > 0, cons)
+		if why != "" {
+			return 0, &InfeasibilityReport{Reason: fmt.Sprintf("node %s: %s", n.Node, why), Binding: "drive capacity", Fixes: fixesDiskSplit(pinnedCores > 0)}, ""
+		}
+		cores = split
+	}
+	if refused := driveHugepagesShort(cores, cons); refused != nil {
+		return 0, refused, ""
+	}
 	if ns != nil && !ns.reserveCores(cores-derived, cons) {
+		fixes := []string{fmt.Sprintf("free cores/hugepages/memory on node %s", n.Node)}
+		if pinnedCores > 0 {
+			fixes = []string{fmt.Sprintf("lower driveCores (<=%d) or unset it to auto-size from capacity", derived), "or " + fixes[0]}
+		}
 		return 0, &InfeasibilityReport{
 			Reason: fmt.Sprintf(
-				"node %s cannot host driveCores=%d for its %d GiB drive container (insufficient cores/hugepages/memory for the pinned core count)",
+				"node %s cannot host %d drive cores for its %d GiB drive container (insufficient cores/hugepages/memory)",
 				n.Node, cores, n.TlcGiB+n.QlcGiB),
 			Binding: "driveCores",
-			Fixes: []string{fmt.Sprintf("lower driveCores (<=%d) or unset it to auto-size from capacity", derived),
-				fmt.Sprintf("or free cores/hugepages/memory on node %s", n.Node)},
+			Fixes:   fixes,
 		}, ""
 	}
 	return cores, nil, ""
@@ -704,6 +760,20 @@ func coresShort(tlcGiB, qlcGiB int, cons *CapacityConstraints) string {
 		return poolTLC.String()
 	}
 	return poolQLC.String()
+}
+
+// driveHugepagesShort refuses a container whose cores need more hugepages than the template's explicit
+// driveHugepages gives its pod, whatever set its cores (its capacity, a pinned driveCores, its drive slots).
+func driveHugepagesShort(cores int, cons *CapacityConstraints) *InfeasibilityReport {
+	need := DriveContainerHugepagesMiB(cores, 0, cons)
+	if cons.DriveHugepagesMiB <= 0 || cons.DriveHugepagesMiB >= need {
+		return nil
+	}
+	return &InfeasibilityReport{
+		Reason:  fmt.Sprintf("driveHugepages=%d MiB is below the %d MiB a drive container's cores need (cores: %d)", cons.DriveHugepagesMiB, need, cores),
+		Binding: "hugepages",
+		Fixes:   []string{fmt.Sprintf("raise driveHugepages to at least %d MiB, or unset it", need), "or raise driveContainers so each container needs fewer cores"},
+	}
 }
 
 // driveCoresFor returns a drive container's core count and the capacity-derived count it's based on.
@@ -762,11 +832,12 @@ func planCompute(
 	}
 	sort.Strings(nodes)
 
-	// A node already hosting compute keeps hosting one; reclaim its existing CPU footprint (already netted
+	// A node already hosting compute keeps hosting one; reclaim its existing CPU and memory footprint (netted
 	// out of coresFree at inventory time) so capacity reflects the full container size, not the residual
 	// sliver — else hmin in deriveComputeLayout gets dragged down and computes get recreated on fresh nodes
 	// across passes (OP-348). hasExistingCompute also exempts these nodes from the hugepages gate below.
 	existingComputeCPU := make(map[string]int, len(existingCompute))
+	existingComputeMem := make(map[string]int, len(existingCompute))
 	hasExistingCompute := make(map[string]bool, len(existingCompute))
 	for i := range existingCompute {
 		ec := &existingCompute[i]
@@ -774,7 +845,8 @@ func planCompute(
 			continue
 		}
 		if ns := states[ec.Node]; ns != nil {
-			existingComputeCPU[ec.Node] += ns.cpuCost(cons.CpuPolicy, ec.NumCores, true)
+			existingComputeCPU[ec.Node] += ns.cpuCost(cons.CpuPolicy, ec.ExtraCores, ec.NumCores, true)
+			existingComputeMem[ec.Node] += ComputeMemoryMiB(ec.NumCores+ec.ExtraCores, cons.ComputeAdditionalMemoryMiB)
 			hasExistingCompute[ec.Node] = true
 		}
 	}
@@ -784,7 +856,12 @@ func planCompute(
 	coreHeadroom := make([]int, len(nodes))
 	for i, node := range nodes {
 		if ns := states[node]; ns != nil {
-			coreHeadroom[i] = ns.dataCoresCapacity(cons.CpuPolicy, existingComputeCPU[node], true)
+			coreHeadroom[i] = ns.dataCoresCapacity(cons.CpuPolicy, cons.ComputeExtraCores, existingComputeCPU[node], true)
+			if cons.MemoryPerCoreMiB > 0 {
+				// The node's memory caps a compute container's cores too.
+				memCores := (ns.memoryMiB + existingComputeMem[node] - ComputeMemoryMiB(cons.ComputeExtraCores, cons.ComputeAdditionalMemoryMiB)) / ComputeMemoryPerCoreMiB
+				coreHeadroom[i] = min(coreHeadroom[i], max(0, memCores))
+			}
 		}
 	}
 
@@ -854,8 +931,8 @@ func planCompute(
 	if nNew > len(fitNodes) {
 		setInfeasible(plan, &InfeasibilityReport{
 			Reason: fmt.Sprintf(
-				"compute: cannot place %d new compute container(s) to cover the %d-core shortfall — only %d free fitting compute node(s) (each holds up to %d cores + %d MiB hugepages)",
-				nNew, shortfall, len(fitNodes), cores, perContainerHP),
+				"compute: cannot place %d new compute container(s) to cover the %d-core shortfall — only %d free fitting compute node(s) (each holds up to %d cores + %d MiB hugepages + %d MiB memory)",
+				nNew, shortfall, len(fitNodes), cores, perContainerHP, computeMemoryMiB(cores, cons)),
 			Pool:    "compute",
 			Binding: "cores",
 			Fixes:   fixesCompute(),
@@ -897,14 +974,15 @@ func planCompute(
 			node := fitNodes[i]
 			ns := states[node]
 			cHP := ComputeContainerHugepagesMiB(desired.TlcRawGiB, desired.QlcRawGiB, totalCount, cCores, cons)
-			cCPU := ns.cpuCost(cons.CpuPolicy, cCores, true)
-			if ns.coresFree < cCPU || ns.hugepagesMiB < cHP {
+			cCPU := ns.cpuCost(cons.CpuPolicy, cons.ComputeExtraCores, cCores, true)
+			cMem := computeMemoryMiB(cCores, cons)
+			if ns.coresFree < cCPU || ns.hugepagesMiB < cHP || ns.memoryMiB < cMem {
 				// A new container is ≤ the uniform footprint this node already passed, so this is not
 				// expected; treat as infeasible rather than over-claim.
 				setInfeasible(plan, &InfeasibilityReport{
 					Reason: fmt.Sprintf(
-						"compute: free compute node %s cannot host a %d-core compute container (%d physical CPU + %d MiB hugepages free)",
-						node, cCores, ns.coresFree, ns.hugepagesMiB),
+						"compute: free compute node %s cannot host a %d-core compute container (%d physical CPU + %d MiB hugepages + %d MiB memory free)",
+						node, cCores, ns.coresFree, ns.hugepagesMiB, ns.memoryMiB),
 					Pool:    "compute",
 					Binding: "hugepages",
 					Fixes:   fixesCompute(),
@@ -913,6 +991,7 @@ func planCompute(
 			}
 			ns.coresFree -= cCPU
 			ns.hugepagesMiB -= cHP
+			ns.memoryMiB -= cMem
 			newContainers = append(newContainers, ComputeContainerSpec{Node: node, NumCores: cCores, HugepagesMiB: cHP})
 		}
 	}
@@ -974,9 +1053,10 @@ func layOutExistingCompute(
 		hpDelta := perContainerHP - ec.HugepagesMiB
 		// The existing compute's current footprint is already netted from coresFree at inventory build, so
 		// the growth delta charges physical CPU WITHOUT the per-container base.
-		coresDeltaCPU := ns.cpuCost(cons.CpuPolicy, coresDelta, false)
+		coresDeltaCPU := ns.cpuCost(cons.CpuPolicy, 0, coresDelta, false)
+		memDelta := coresDelta * ComputeMemoryPerCoreMiB
 		if ec.Unscheduled || freezeExisting ||
-			(coresDelta > 0 && ns.coresFree < coresDeltaCPU) ||
+			(coresDelta > 0 && (ns.coresFree < coresDeltaCPU || (cons.MemoryPerCoreMiB > 0 && ns.memoryMiB < memDelta))) ||
 			(hpDelta > 0 && ns.hugepagesMiB < hpDelta) {
 			// Frozen: still Pending, growth disabled, or node lacks the delta headroom. Shortfall is
 			// covered by the balanced fill; footprint already charged, so nothing to reserve here.
@@ -990,6 +1070,7 @@ func layOutExistingCompute(
 		// Delta fits: reserve it (so the balanced fill doesn't double-claim this node) and grow in place.
 		if coresDelta > 0 {
 			ns.coresFree -= coresDeltaCPU
+			ns.memoryMiB -= memDelta
 		}
 		if hpDelta > 0 {
 			ns.hugepagesMiB -= hpDelta
@@ -1019,7 +1100,8 @@ func orderFitNodesByFreshFD(
 			continue // already carries an existing pinned compute (grown or frozen)
 		}
 		ns := states[node]
-		if ns == nil || ns.coresFree < ns.cpuCost(cons.CpuPolicy, cores, true) || ns.hugepagesMiB < perContainerHP {
+		if ns == nil || ns.coresFree < ns.cpuCost(cons.CpuPolicy, cons.ComputeExtraCores, cores, true) || ns.hugepagesMiB < perContainerHP ||
+			ns.memoryMiB < computeMemoryMiB(cores, cons) {
 			continue
 		}
 		if _, covered := coveredFDs[fdOf(node)]; covered {
@@ -1183,20 +1265,20 @@ func planPool(
 		return // within the relative deadband (or exactly met) — treat as no change
 	}
 
-	// Heterogeneous-growth fallback (see detectImbalance): abandons rather than grows the tiny existing
-	// FDs, so NOT gated on AllowInPlaceGrowth. Falls through to uniform-increase when no fresh set fits.
-	if pinnedFds == nil &&
-		detectImbalance(growChunk(delta, minFd, cons), poolAvg(existingDrives, p), cons) {
-		if planPoolFreshUniform(p, desiredRaw, minFd, existingDrives, states, cons, growFor, growth, newByNode, newFor, plan, true /*isFallback*/) {
-			return
-		}
-	}
-
 	// Explicit driveContainers: fill exactly the pinned FDs at T=ceil(desiredRaw/len(pinnedFds)) via
 	// placeUniform (grow existing below-T FDs, create the rest), then check feasibility.
 	if pinnedFds != nil {
 		planPoolExplicit(p, desiredRaw, minFd, pinnedFds, existingDrives, states, cons, growth, growFor, newByNode, newFor, plan)
 		return
+	}
+	defer roundUpAutoGrows(p, existingDrives, states, cons, growth, plan)
+
+	// Heterogeneous-growth fallback (see detectImbalance): abandons rather than grows the tiny existing
+	// FDs, so NOT gated on AllowInPlaceGrowth. Falls through to uniform-increase when no fresh set fits.
+	if detectImbalance(growChunk(delta, minFd, cons), poolAvg(existingDrives, p), cons) {
+		if planPoolFreshUniform(p, desiredRaw, minFd, existingDrives, states, cons, growFor, growth, newByNode, newFor, plan, true /*isFallback*/) {
+			return
+		}
 	}
 
 	// Uniform-FD increase: pool already has FDs with a well-defined per-FD chunk T — replicate it.
@@ -1417,6 +1499,46 @@ func fillPinned(
 	placeUniform(p, share, chosen, existingDrives, cons, growFor, newByNode, newFor)
 }
 
+// roundUpSmallGrow raises a grow of pool p smaller than MinChunk to one whole drive, the smallest the allocator
+// adds, or drops it when the node has no room for that. false when dropped.
+func roundUpSmallGrow(p poolKind, e *ExistingContainer, ns *nodeState, cons *CapacityConstraints, growth map[string]*ContainerGrowth) bool {
+	add := finalPoolCap(e, growth, p) - poolCap(e, p)
+	if add <= 0 || add >= cons.MinChunkSizeGiB || ns == nil {
+		return true
+	}
+	// Charged as one drive: a remainder charged on its own could take a core of its own.
+	ns.unconsume(p, add, cons, false)
+	if ns.nodeHeadroom(p, cons, false) >= cons.MinChunkSizeGiB {
+		addPoolGrowth(growth[e.Name], p, cons.MinChunkSizeGiB-add)
+		ns.consume(p, cons.MinChunkSizeGiB, cons, false)
+		return true
+	}
+	addPoolGrowth(growth[e.Name], p, -add)
+	return false
+}
+
+// roundUpAutoGrows rounds up every grow of pool p below MinChunk, and refuses the plan when one can't be.
+func roundUpAutoGrows(p poolKind, existingDrives []ExistingContainer, states map[string]*nodeState, cons *CapacityConstraints, growth map[string]*ContainerGrowth, plan *CapacityPlan) {
+	if plan.Infeasible != "" {
+		return
+	}
+	for i := range existingDrives {
+		e := &existingDrives[i]
+		add := finalPoolCap(e, growth, p) - poolCap(e, p)
+		if !roundUpSmallGrow(p, e, states[e.Node], cons, growth) {
+			setInfeasible(plan, &InfeasibilityReport{
+				Reason: fmt.Sprintf(
+					"%s: drive container %s on node %s would grow by %d GiB, below the %d GiB minimum virtual drive, and the node has no room for a whole one",
+					p, e.Name, e.Node, add, cons.MinChunkSizeGiB),
+				Pool:    p.tag(),
+				Binding: "drive capacity",
+				Fixes:   []string{"free capacity on that node", "or raise clusterCapacity so each grow is at least one whole drive"},
+			})
+			return
+		}
+	}
+}
+
 // settlePinnedGrowth makes each grow of pool p at least MinChunk, as the allocator adds no smaller virtual
 // drive: it is raised to MinChunk where the host has room and dropped otherwise. It then refuses the plan
 // when a pinned FD holding a container on an inventory node falls short of share beyond the deadband: the
@@ -1425,18 +1547,7 @@ func settlePinnedGrowth(p poolKind, share int, pinnedFds map[string]struct{}, ex
 	perFd, live := map[string]int{}, map[string]bool{}
 	for i := range existingDrives {
 		e := &existingDrives[i]
-		if add := finalPoolCap(e, growth, p) - poolCap(e, p); add > 0 && add < cons.MinChunkSizeGiB {
-			if ns := states[e.Node]; ns != nil {
-				// Charged as one drive: a remainder charged on its own could take a core of its own.
-				ns.unconsume(p, add, cons, false)
-				if ns.nodeHeadroom(p, cons, false) >= cons.MinChunkSizeGiB {
-					addPoolGrowth(growth[e.Name], p, cons.MinChunkSizeGiB-add)
-					ns.consume(p, cons.MinChunkSizeGiB, cons, false)
-				} else {
-					addPoolGrowth(growth[e.Name], p, -add)
-				}
-			}
-		}
+		roundUpSmallGrow(p, e, states[e.Node], cons, growth)
 		perFd[e.FDValue] += finalPoolCap(e, growth, p)
 		// Only FDs already holding p: one where p is new is placed whole or not at all (placeUniform).
 		if poolCap(e, p) > 0 && states[e.Node] != nil && !e.Unscheduled {
@@ -2144,7 +2255,8 @@ func placeUniform(
 		}
 		if placedFD < target {
 			// Could not reach the uniform level on this FD; roll back and skip it.
-			for _, m := range moves {
+			for i := range moves {
+				m := &moves[i]
 				if m.grow {
 					addPoolGrowth(growFor(m.grewFor), p, -m.add)
 					ns := m.ns

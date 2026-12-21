@@ -23,7 +23,8 @@ Device allocation then populates `Status.Allocations.VirtualDrives`.
 | `internal/capacityplanner/inventory/collect.go` | `Collector`, `NodeInventory`, `ExistingDrives`, `ExistingCompute`, `DriveContainerCapacities` |
 | `internal/capacityplanner/inventory/clustercapacity.go` | `ClusterCapacityTarget`, `UnscheduledDeferral`, `DeletionDeferral`, `V1ProxySkipSummary` (shared with `weka-capacity plan`) |
 | `internal/capacityplanner/planner.go` | `PlanCapacity` |
-| `internal/capacityplanner/cpu.go`, `cores.go`, `hugepages.go` | `CPURequestCores`, `RequiredComputeCores`, `MinCapacityShortfall`, pod-resource formulas |
+| `internal/capacityplanner/cpu.go`, `cores.go`, `hugepages.go` | `CPURequestCores`, `RequiredComputeCores`, `MinCapacityShortfall`, `DriveMemoryMiB`, `ComputeMemoryMiB` |
+| `internal/capacityplanner/drives.go` | `SplitContainerDrives`, `FitDriveType` (virtual-drive split shared by allocator and planner) |
 | `internal/capacityplanner/infeasibility.go` | `InfeasibilityReport`, diagnostic fixes reused by events and CLI |
 | `internal/controllers/allocator/container_allocator.go` | `allocateSharedDrivesByCapacityWithTypes`, `buildDriveCapacityMap` |
 | `internal/controllers/wekacontainer/funcs_getters.go`, `funcs_drives.go` | `NeedsDrivesToAllocate`, `checkDriveResourceFeasibility`, `deferIfFullDrivesShortfall` |

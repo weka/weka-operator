@@ -6,10 +6,28 @@ package capacityplanner
 // Drive-pod resource coefficients (MiB), mirroring resources/pod.go, shared by the cluster-level
 // node-fit gate and the container-level pre-add feasibility check.
 const (
-	HugepagesPerCoreMiB = 1600
-	MemoryBaseMiB       = 8000
-	MemoryPerCoreMiB    = 3000
+	HugepagesPerCoreMiB    = 1600
+	MemoryBaseMiB          = 8000
+	MemoryPerCoreMiB       = 3000
+	DriveMemoryPerDriveMiB = 700
 )
+
+// Compute-pod memory coefficients (MiB).
+const (
+	ComputeMemoryBaseMiB    = 6700
+	ComputeMemoryPerCoreMiB = 5200
+)
+
+// DriveMemoryMiB is the memory a drive pod requests: cores includes its extra cores. resources/pod.go sizes the
+// pod with it, so the planner's charge and the request cannot disagree.
+func DriveMemoryMiB(cores, drives, additionalMiB int) int {
+	return MemoryBaseMiB + cores*MemoryPerCoreMiB + drives*DriveMemoryPerDriveMiB + additionalMiB
+}
+
+// ComputeMemoryMiB is the memory a compute pod requests: cores includes its extra cores.
+func ComputeMemoryMiB(cores, additionalMiB int) int {
+	return ComputeMemoryBaseMiB + cores*ComputeMemoryPerCoreMiB + additionalMiB
+}
 
 // The per-core/per-drive split of a drive container's hugepages. weka reserves DriveHugepagesPerCoreMiB per
 // drive core plus DriveHugepagesPerDriveMiB per drive; the per-drive part is the out-of-band offset weka
@@ -49,14 +67,31 @@ func DriveContainerHugepagesOffsetMiB(cores, drives int, cons *CapacityConstrain
 func RequiredDriveResources(tlcGiB, qlcGiB, numDrives int, cons *CapacityConstraints) (hugepagesMiB, memoryMiB int) {
 	cores := RequiredDriveCores(tlcGiB, qlcGiB, cons)
 	hugepagesMiB = DriveContainerHugepagesMiB(cores, numDrives, cons)
-	memoryMiB = ComputeMemoryFootprintMiB(cores, cons)
+	memoryMiB = cons.MemoryBaseMiB + cores*cons.MemoryPerCoreMiB
 	return hugepagesMiB, memoryMiB
 }
 
-// ComputeMemoryFootprintMiB is the single source of truth for a container's memory footprint (MiB),
-// used both by RequiredDriveResources and the per-node compute footprint in the node inventory.
-func ComputeMemoryFootprintMiB(cores int, cons *CapacityConstraints) int {
-	return cons.MemoryBaseMiB + cores*cons.MemoryPerCoreMiB
+// driveMemoryBaseMiB is what a new drive container's memory costs beyond its data cores: the pod base, its
+// extra cores and the template's added memory.
+func (cons *CapacityConstraints) driveMemoryBaseMiB() int {
+	return cons.MemoryBaseMiB + cons.DriveExtraCores*cons.MemoryPerCoreMiB + cons.DriveAdditionalMemoryMiB
+}
+
+// driveHugepagesModel is a drive container's hugepages per data core and per container: the formula's per-core
+// figure, or the template's explicit driveHugepages, which the pod requests whatever its cores.
+func (cons *CapacityConstraints) driveHugepagesModel() (perCore, base int) {
+	if cons.DriveHugepagesMiB > 0 {
+		return 0, cons.DriveHugepagesMiB
+	}
+	return cons.driveHugepagesPerCoreMiB(), 0
+}
+
+// computeMemoryMiB is a new compute container's memory request; 0 when the planner gates no memory.
+func computeMemoryMiB(cores int, cons *CapacityConstraints) int {
+	if cons.MemoryPerCoreMiB <= 0 {
+		return 0
+	}
+	return ComputeMemoryMiB(cores+cons.ComputeExtraCores, cons.ComputeAdditionalMemoryMiB)
 }
 
 // driveHugepagesPerCoreMiB is the per-core hugepages a drive POD actually requests (base + DPDK),
@@ -69,6 +104,9 @@ func (cons *CapacityConstraints) driveHugepagesPerCoreMiB() int {
 // node-fit gate, mirroring allocator.ComputeCapacityBasedHugepages. Used only to gate placement; the
 // container controller computes the authoritative value when it builds the pod.
 func ComputeContainerHugepagesMiB(tlcRawGiB, qlcRawGiB, count, cores int, cons *CapacityConstraints) int {
+	if cons.ComputeHugepagesMiB > 0 {
+		return cons.ComputeHugepagesMiB // the template's explicit computeHugepages, which the pod requests
+	}
 	capacityBased := 0
 	if count > 0 {
 		clusterMiB := 0

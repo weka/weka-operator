@@ -218,6 +218,16 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 	deletingDriveNodes := nodesWithDeletingDriveContainer(ownContainers)
 	ownDeletingPods := ownDeletingDrivePodsByNode(ownContainers, consumed)
 
+	// Containers being deleted count as gone, as for the node's capacity (consumedNodeResources): a plan that
+	// waits for them (DeletionDeferral) places on their disks.
+	live := make([]weka.WekaContainer, 0, len(containers))
+	for i := range containers {
+		if !containers[i].IsMarkedForDeletion() {
+			live = append(live, containers[i])
+		}
+	}
+	claimed := allocator.ClaimedSharedDriveGiB(live)
+
 	// Drive candidates: nodes with usable shared-drive capacity, carrying TLC/QLC headroom and an FD key.
 	fdByNode := map[string]string{}
 	var driveInv []capacityplanner.NodeCapacity
@@ -253,6 +263,14 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 		cpu, hugepagesMiB, memoryMiB := nodeHeadroom(node, consumed)
 		freedCPU, freedHugepagesMiB, freedMemoryMiB := nodeHeadroomWithout(node, consumed, ownDeletingPods[node.Name])
 		topo := topos[node.Name]
+		tlcDisks, qlcDisks := freeSharedDisks(info.SharedDrives, claimed)
+		// More free on the disks than the node's capacity net of container specs: a spec is ahead of its
+		// allocation, whose disks are not known yet.
+		disksKnown := sumInts(tlcDisks) <= tlcGiB && sumInts(qlcDisks) <= qlcGiB
+		if disksKnown {
+			// The allocator puts no virtual drive on a disk with less than MinChunk free.
+			tlcGiB, qlcGiB = min(tlcGiB, usableGiB(tlcDisks)), min(qlcGiB, usableGiB(qlcDisks))
+		}
 		driveInv = append(driveInv, capacityplanner.NodeCapacity{
 			NodeName:                  node.Name,
 			FDValue:                   fdValue,
@@ -268,6 +286,9 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 			ReclaimableHugepagesMiB:   freedHugepagesMiB - hugepagesMiB,
 			ReclaimableMemoryMiB:      freedMemoryMiB - memoryMiB,
 			IneligibleReason:          resources.NodeIneligibleReason(node, tolerations),
+			TlcDisksGiB:               tlcDisks,
+			QlcDisksGiB:               qlcDisks,
+			DisksKnown:                disksKnown,
 		})
 	}
 
@@ -481,14 +502,19 @@ func ExistingDrives(ctx context.Context, cluster *weka.WekaCluster, ownContainer
 		tlcGiB, qlcGiB := DriveContainerCapacities(c)
 
 		existingDrives = append(existingDrives, capacityplanner.ExistingContainer{
-			Name:        c.Name,
-			Node:        node,
-			FDValue:     fd,
-			TlcGiB:      tlcGiB,
-			QlcGiB:      qlcGiB,
-			NumCores:    c.Spec.NumCores,
-			Unscheduled: c.Status.NodeAffinity == "",
+			Name:          c.Name,
+			Node:          node,
+			FDValue:       fd,
+			TlcGiB:        tlcGiB,
+			QlcGiB:        qlcGiB,
+			NumCores:      c.Spec.NumCores,
+			Unscheduled:   c.Status.NodeAffinity == "",
+			VirtualDrives: virtualDriveCount(c),
 		})
+		if c.Status.Allocations != nil {
+			last := &existingDrives[len(existingDrives)-1]
+			last.AllocatedTlcGiB, last.AllocatedQlcGiB = c.Status.Allocations.GetAllocatedVirtualDrivesCapacityByType()
+		}
 	}
 	return existingDrives
 }
@@ -507,6 +533,7 @@ func ExistingCompute(ctx context.Context, ownContainers []*weka.WekaContainer) [
 			Name:         c.Name,
 			Node:         string(c.GetNodeAffinity()),
 			NumCores:     c.Spec.NumCores,
+			ExtraCores:   c.Spec.ExtraCores,
 			HugepagesMiB: c.Spec.Hugepages,
 			Unscheduled:  c.Status.NodeAffinity == "",
 		})
@@ -819,7 +846,7 @@ func aggregateContainerResources(containers []weka.WekaContainer, cons *capacity
 				// Spec.NumDrives is the pod's own drive term: non-zero only under numDrives+driveCapacity (CEL
 				// makes numDrives mutually exclusive with containerCapacity and clusterCapacity), which is
 				// exactly the mode whose pod requests 200 MiB per drive on top of the per-core figure.
-				hugepagesMiB, memoryMiB := capacityplanner.RequiredDriveResources(t, q, c.Spec.NumDrives, cons)
+				hugepagesMiB, memoryMiB := sharedDriveHugepagesAndMemoryMiB(c, t, q, cons)
 				res.cores[node] += cpu
 				res.hugepages[node] += hugepagesMiB
 				res.memory[node] += memoryMiB
@@ -979,7 +1006,7 @@ func consumerFrom(c *weka.WekaContainer, cons *capacityplanner.CapacityConstrain
 			return out
 		}
 		t, q := DriveContainerCapacities(c)
-		hp, mem := capacityplanner.RequiredDriveResources(t, q, c.Spec.NumDrives, cons)
+		hp, mem := sharedDriveHugepagesAndMemoryMiB(c, t, q, cons)
 		out.TlcGiB, out.QlcGiB, out.Cores, out.HugepagesMiB, out.MemoryMiB = t, q, cpu, hp, mem
 		out.NilRatio = c.Spec.DriveCapacity <= 0 && c.Spec.DriveTypesRatio == nil
 	case weka.WekaContainerModeCompute:
@@ -1031,7 +1058,67 @@ func spec2MiHugepages(c *weka.WekaContainer) int {
 // rather than derived from realized drive capacity — the model shared by auto-full-drives drive
 // containers and compute containers, both in aggregateContainerResources and consumerFrom.
 func specHugepagesAndMemoryMiB(c *weka.WekaContainer, cons *capacityplanner.CapacityConstraints) (hugepagesMiB, memoryMiB int) {
-	return spec2MiHugepages(c), capacityplanner.ComputeMemoryFootprintMiB(c.Spec.NumCores, cons)
+	if cons.MemoryPerCoreMiB <= 0 {
+		return spec2MiHugepages(c), 0
+	}
+	cores := c.Spec.NumCores
+	if capacityplanner.SupportsExtraCores(c.Spec.Mode) {
+		cores += c.Spec.ExtraCores
+	}
+	if c.Spec.Mode == weka.WekaContainerModeCompute {
+		return spec2MiHugepages(c), capacityplanner.ComputeMemoryMiB(cores, c.Spec.AdditionalMemory)
+	}
+	return spec2MiHugepages(c), capacityplanner.DriveMemoryMiB(cores, c.Spec.NumDrives, c.Spec.AdditionalMemory)
+}
+
+// sharedDriveHugepagesAndMemoryMiB charges a drive-sharing container what its pod requests, at the cores its
+// capacity needs if that is more: a grow raises the capacity before the pod is resized.
+func sharedDriveHugepagesAndMemoryMiB(c *weka.WekaContainer, tlcGiB, qlcGiB int, cons *capacityplanner.CapacityConstraints) (hugepagesMiB, memoryMiB int) {
+	capHp, _ := capacityplanner.RequiredDriveResources(tlcGiB, qlcGiB, c.Spec.NumDrives, cons)
+	sized := *c
+	sized.Spec.NumCores = max(c.Spec.NumCores, capacityplanner.RequiredDriveCores(tlcGiB, qlcGiB, cons))
+	specHp, memoryMiB := specHugepagesAndMemoryMiB(&sized, cons)
+	return max(capHp, specHp), memoryMiB
+}
+
+// freeSharedDisks is each shared drive's free GiB by type: its capacity less what virtual drives hold on it.
+func freeSharedDisks(drives []domain.SharedDriveInfo, claimed map[string]int) (tlc, qlc []int) {
+	for _, d := range drives {
+		free := d.CapacityGiB - claimed[d.PhysicalUUID]
+		switch d.Type {
+		case "TLC":
+			tlc = append(tlc, free)
+		case "QLC":
+			qlc = append(qlc, free)
+		}
+	}
+	return tlc, qlc
+}
+
+// usableGiB is the free GiB on disks that can take a virtual drive.
+func usableGiB(free []int) int {
+	total := 0
+	for _, f := range free {
+		if f >= capacityplanner.MinChunkSizeGiB {
+			total += f
+		}
+	}
+	return total
+}
+
+func sumInts(v []int) int {
+	total := 0
+	for _, x := range v {
+		total += x
+	}
+	return total
+}
+
+func virtualDriveCount(c *weka.WekaContainer) int {
+	if c.Status.Allocations == nil {
+		return 0
+	}
+	return len(c.Status.Allocations.VirtualDrives)
 }
 
 // sumSharedDriveCapacity totals a node's shared-drive annotation entries by drive type.

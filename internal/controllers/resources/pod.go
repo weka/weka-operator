@@ -1581,25 +1581,11 @@ func (f *PodFactory) setResources(ctx context.Context, pod *corev1.Pod, hgDetail
 	}
 
 	if f.container.Spec.Mode == weka.WekaContainerModeDrive {
-		managementMemory := 4000
-		perDriveProcessBuffer := 800
-		perDriveProcessMemory := 2200 + perDriveProcessBuffer
-		perDriveMemory := 700
-		buffer := 4000
-		total := buffer +
-			managementMemory +
-			perDriveProcessMemory*totalNumCores +
-			perDriveMemory*f.container.Spec.NumDrives +
-			f.container.Spec.AdditionalMemory
-		memRequest = fmt.Sprintf("%dMi", total)
+		memRequest = fmt.Sprintf("%dMi", capacityplanner.DriveMemoryMiB(totalNumCores, f.container.Spec.NumDrives, f.container.Spec.AdditionalMemory))
 	}
 
 	if f.container.Spec.Mode == weka.WekaContainerModeCompute {
-		managementMemory := 2700
-		perComputeBuffer := 800
-		perComputeMemory := 4400 + perComputeBuffer
-		buffer := 4000
-		memRequest = fmt.Sprintf("%dMi", buffer+managementMemory+perComputeMemory*totalNumCores+f.container.Spec.AdditionalMemory)
+		memRequest = fmt.Sprintf("%dMi", capacityplanner.ComputeMemoryMiB(totalNumCores, f.container.Spec.AdditionalMemory))
 	}
 
 	if f.container.Spec.Mode == weka.WekaContainerModeS3 {

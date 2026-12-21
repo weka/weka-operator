@@ -133,7 +133,7 @@ func deriveComputeLayout(specCount, specCores, requiredComputeCores, floor, maxC
 		// it depends on which `count` nodes end up in play, not a global figure.
 		cores = specCores
 		if cores <= 0 {
-			return 0, 0, "no compute core headroom on the compute nodes after drive placement", bindingCores, nil
+			return 0, 0, "no compute core headroom (free CPU, and memory for a compute pod) on the compute nodes after drive placement", bindingCores, nil
 		}
 		count = max(floor, util.CeilDiv(t, cores))
 		if count > d {
@@ -145,7 +145,7 @@ func deriveComputeLayout(specCount, specCores, requiredComputeCores, floor, maxC
 		}
 		perContainerCap := topNMin(nodeHeadroom, count, maxCoresPerContainer)
 		if perContainerCap <= 0 {
-			return 0, 0, "no compute core headroom on the compute nodes after drive placement", bindingCores, nil
+			return 0, 0, "no compute core headroom (free CPU, and memory for a compute pod) on the compute nodes after drive placement", bindingCores, nil
 		}
 		if cores > perContainerCap {
 			return 0, 0, fmt.Sprintf(
@@ -185,7 +185,7 @@ func deriveComputeLayout(specCount, specCores, requiredComputeCores, floor, maxC
 			return count, cores, "", "", warnings
 		}
 		if d == 0 || topNMinSorted(sortedHeadroom, d, maxCoresPerContainer) <= 0 {
-			return 0, 0, "no compute core headroom on the compute nodes after drive placement", bindingCores, nil
+			return 0, 0, "no compute core headroom (free CPU, and memory for a compute pod) on the compute nodes after drive placement", bindingCores, nil
 		}
 		// No n reached the requirement — report against n=d (most permissive), diagnosing which dimension
 		// actually failed there rather than always naming both (misleading if only hugepages were short).
