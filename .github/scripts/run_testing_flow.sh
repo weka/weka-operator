@@ -18,7 +18,7 @@
 #   vm-release - best-effort release of $VM_CLUSTER, a pending claim included; never fails. Nobody
 #             else frees a ready cluster claimed by vm-request before its TTL.
 # Env: WEKA_TESTING_SERVICE_URL, BODY, VM_WAIT_MINUTES, EXECUTION_ID, CI_RUN_TAG, TEST_NAME (default
-#      drive-sharing-regression), VM_COUNT, VM_TTL_HOURS, VM_CLUSTER.
+#      drive-sharing-regression), VM_COUNT, VM_TTL_HOURS, VM_OWNER (optional), VM_CLUSTER.
 set -euo pipefail
 
 create() {
@@ -112,7 +112,9 @@ stop() {
 vm_request() {
   local resp code name rc=0
   resp=$(curl --max-time 30 -sS -w "\n%{http_code}" -X POST "$WEKA_TESTING_SERVICE_URL/api/vm-clusters" \
-    -H "Content-Type: application/json" -d "{\"count\": $VM_COUNT, \"ttl_hours\": $VM_TTL_HOURS}") || rc=$?
+    -H "Content-Type: application/json" \
+    -d "$(jq -n --argjson count "$VM_COUNT" --argjson ttl "$VM_TTL_HOURS" --arg owner "${VM_OWNER:-}" \
+      '{count: $count, ttlHours: $ttl, owner: $owner}')") || rc=$?
   code=$(tail -n1 <<< "$resp")
   resp=$(sed '$d' <<< "$resp")
   (( rc == 0 )) || code=000  # a reply cut off after its headers still has a status code
