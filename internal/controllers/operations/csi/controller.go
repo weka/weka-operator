@@ -275,15 +275,19 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 		},
 	}
 
+	// wait-for-leader runs the first arg through exec.Command, which looks a bare name up in PATH. "/" is
+	// appended because upstream sig-storage images put the binary there; Red Hat's ose-csi-* images use /usr/bin.
+	sidecarPath := corev1.EnvVar{Name: "PATH", Value: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/"}
+
 	attacherArgs := []string{
-		"/csi-attacher",
+		"csi-attacher",
 		"--csi-address=$(ADDRESS)",
 		"--v=$(LOG_LEVEL)",
 		"--timeout=60s",
 		"--worker-threads=5",
 	}
 	provisionerArgs := []string{
-		"/csi-provisioner",
+		"csi-provisioner",
 		"--v=$(LOG_LEVEL)",
 		"--csi-address=$(ADDRESS)",
 		"--feature-gates=Topology=true",
@@ -294,7 +298,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 		"--retry-interval-start=10s",
 	}
 	resizerArgs := []string{
-		"/csi-resizer",
+		"csi-resizer",
 		"--v=$(LOG_LEVEL)",
 		"--csi-address=$(ADDRESS)",
 		"--timeout=60s",
@@ -302,7 +306,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 		"--retry-interval-start=10s",
 	}
 	snapshotterArgs := []string{
-		"/csi-snapshotter",
+		"csi-snapshotter",
 		"--v=$(LOG_LEVEL)",
 		"--csi-address=$(ADDRESS)",
 		"--timeout=60s",
@@ -502,6 +506,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 									Name:  "LOG_LEVEL",
 									Value: strconv.Itoa(config.Config.Csi.LogLevel),
 								},
+								sidecarPath,
 							},
 							VolumeMounts: []corev1.VolumeMount{
 								{
@@ -535,6 +540,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 									Name:  "LOG_LEVEL",
 									Value: strconv.Itoa(config.Config.Csi.LogLevel),
 								},
+								sidecarPath,
 							},
 							VolumeMounts: []corev1.VolumeMount{
 								{
@@ -568,6 +574,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 									Name:  "LOG_LEVEL",
 									Value: strconv.Itoa(config.Config.Csi.LogLevel),
 								},
+								sidecarPath,
 							},
 							VolumeMounts: []corev1.VolumeMount{
 								{
@@ -602,6 +609,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 									Name:  "LOG_LEVEL",
 									Value: strconv.Itoa(config.Config.Csi.LogLevel),
 								},
+								sidecarPath,
 							},
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							VolumeMounts: []corev1.VolumeMount{

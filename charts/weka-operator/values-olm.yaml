@@ -6,3 +6,13 @@ podMonitor:
 
 # Bundles cannot carry SecurityContextConstraints; grant the built-in privileged SCC instead.
 useBuiltinPrivilegedScc: true
+
+# Red Hat-built CSI sidecars (certification requires certified images). Their v4.20 builds are the same upstream
+# versions as the defaults in values.yaml; registry.redhat.io is pulled with the cluster's global pull secret.
+csi:
+  provisionerImage: registry.redhat.io/openshift4/ose-csi-external-provisioner-rhel9:v4.20
+  attacherImage: registry.redhat.io/openshift4/ose-csi-external-attacher-rhel9:v4.20
+  resizerImage: registry.redhat.io/openshift4/ose-csi-external-resizer-rhel9:v4.20
+  snapshotterImage: registry.redhat.io/openshift4/ose-csi-external-snapshotter-rhel9:v4.20
+  registrarImage: registry.redhat.io/openshift4/ose-csi-node-driver-registrar-rhel9:v4.20
+  livenessProbeImage: registry.redhat.io/openshift4/ose-csi-livenessprobe-rhel9:v4.20
