@@ -1,0 +1,16 @@
+# WekaContainer serving WEKA kernel drivers to clients and backends (see doc/operator/deployment/driver-distribution.md)
+apiVersion: weka.weka.io/v1alpha1
+kind: WekaContainer
+metadata:
+  name: weka-drivers-dist
+  namespace: weka-operator-system
+  labels:
+    app: weka-drivers-dist
+spec:
+  agentPort: 60001
+  image: "quay.io/weka.io/weka-in-container:<weka-version>"
+  imagePullSecret: "quay-io-robot-secret"
+  mode: "drivers-dist"
+  name: dist
+  numCores: 1
+  port: 60002

@@ -1,0 +1,13 @@
+# WekaManualOperation to sign all non-root drives on the backend nodes once
+apiVersion: weka.weka.io/v1alpha1
+kind: WekaManualOperation
+metadata:
+  name: sign-drives
+  namespace: weka-operator-system
+spec:
+  action: sign-drives
+  payload:
+    signDrivesPayload:
+      type: all-not-root
+      nodeSelector:
+        weka.io/supports-backends: "true"

@@ -81,7 +81,8 @@ rm -rf bundle
 # Namespaces are stripped so the console creates examples in the namespace the user is in.
 EXAMPLES=$(yq ea -o=json -I=0 '[.] | del(.[].metadata.namespace)' \
   doc/examples/clusters/minimal.yaml doc/examples/clients/basic.yaml \
-  doc/examples/drive-operations/sign-drives-policy.yaml)
+  doc/examples/drive-operations/sign-drives-policy.yaml \
+  doc/examples/drive-operations/sign-drives-manual.yaml doc/examples/containers/drivers-dist.yaml)
 
 # operator-sdk only reads manifests from a pipe, not from a redirected file.
 cat "$work/manifests.yaml" | "$OPERATOR_SDK" generate bundle -q --overwrite \
@@ -94,6 +95,8 @@ csv=bundle/manifests/$PACKAGE.clusterserviceversion.yaml
 IMAGES=$(printf '%s\n' "${images[@]}") IMG=$manager_image yq -i '
   .spec.relatedImages += (strenv(IMAGES) | split("\n") | to_entries | map({"name": "image-" + (.key | tostring), "image": .value}))
   | .metadata.annotations.containerImage = strenv(IMG)' "$csv"
+ICON=$(base64 <config/manifests/weka-operator-icon.svg | tr -d '\n') \
+  yq -i '.spec.icon = [{"base64data": strenv(ICON), "mediatype": "image/svg+xml"}]' "$csv"
 
 # operator-sdk drops webhookdefinitions because the chart renders no ValidatingWebhookConfiguration;
 # they are generated from the operator's own VWC definition instead.
