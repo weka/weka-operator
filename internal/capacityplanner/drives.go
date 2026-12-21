@@ -149,7 +149,8 @@ type DriveTypeAllocator func(qlc bool, need, minDrives, maxDrives int) (drives i
 // SplitContainerDrives is the allocator's choice of how many virtual drives of each type a container gets: TLC
 // first, its minimum raised one drive at a time until QLC fits in the slots left. maxDrives is the container's
 // free drive slots. A new container needs numCores drives in all (numCores of each type when enforcePerType);
-// a grow (realloc) needs one drive of each type it adds. It returns the drives each type got in the last try.
+// a grow (realloc) needs one drive of each type it adds. It returns the drives each type got in the last try,
+// and an error unless every type it needs got some.
 func SplitContainerDrives(tlcNeed, qlcNeed, numCores, maxDrives int, realloc, enforcePerType bool, alloc DriveTypeAllocator) (tlcDrives, qlcDrives int, err error) {
 	var tlcMinStart, tlcMinEnd int
 	switch {
@@ -189,25 +190,16 @@ func SplitContainerDrives(tlcNeed, qlcNeed, numCores, maxDrives int, realloc, en
 		break
 	}
 
-	expected := 0
-	if tlcNeed > 0 {
-		expected++
-	}
-	if qlcNeed > 0 {
-		expected++
-	}
-	minRequired := numCores
-	if realloc {
-		minRequired = expected
-	}
-	if got := tlcDrives + qlcDrives; got < expected || got < minRequired {
+	// Every type the container needs gets a drive: drives of one type alone must not pass for both.
+	missing := (tlcNeed > 0 && tlcDrives == 0) || (qlcNeed > 0 && qlcDrives == 0)
+	if missing || (!realloc && tlcDrives+qlcDrives < numCores) {
 		if lastQlcErr != nil {
 			return tlcDrives, qlcDrives, lastQlcErr
 		}
 		if lastTlcErr != nil {
 			return tlcDrives, qlcDrives, lastTlcErr
 		}
-		return tlcDrives, qlcDrives, fmt.Errorf("failed to allocate virtual drives: could not satisfy combined constraint of %d minimum drives", minRequired)
+		return tlcDrives, qlcDrives, fmt.Errorf("failed to allocate virtual drives: could not satisfy combined constraint of %d minimum drives", numCores)
 	}
 	return tlcDrives, qlcDrives, nil
 }
@@ -246,8 +238,7 @@ func splitCores(nc *NodeCapacity, tlcAdd, qlcAdd, existingDrives, cores int, fix
 				break // more cores only need more of each type
 			}
 		}
-		tlcN, qlcN, err := SplitContainerDrives(tlcAdd, qlcAdd, c, slotsAt(c), realloc, cons.EnforceMinDrivesPerTypePerCore, fit)
-		if err == nil && (tlcAdd == 0 || tlcN > 0) && (qlcAdd == 0 || qlcN > 0) {
+		if _, _, err := SplitContainerDrives(tlcAdd, qlcAdd, c, slotsAt(c), realloc, cons.EnforceMinDrivesPerTypePerCore, fit); err == nil {
 			return c, ""
 		}
 	}
