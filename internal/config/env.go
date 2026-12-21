@@ -610,7 +610,7 @@ func ConfigureEnv(ctx context.Context) {
 	Config.WekaHome.Reporter.Interval = getDurationEnvOrDefault("WEKA_OPERATOR_REPORTER_INTERVAL", 60*time.Second)
 	Config.WekaHome.Reporter.IdentitySecretName = getEnvOrDefault("WEKA_OPERATOR_REPORTER_IDENTITY_SECRET", "weka-operator-wekahome-identity")
 	Config.DebugSleep = getIntEnvOrDefault("WEKA_OPERATOR_DEBUG_SLEEP", 3)
-	Config.MaintenanceImage = getEnvOrDefault("WEKA_MAINTENANCE_IMAGE", "quay.io/weka.io/busybox:1.37.0")
+	Config.MaintenanceImage = getEnvOrDefault("WEKA_MAINTENANCE_IMAGE", "registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055")
 	Config.EnvoyImage = getEnvOrDefault("ENVOY_IMAGE", "docker.io/envoyproxy/envoy:v1.31-latest")
 	Config.Upgrade.ComputeThresholdPercent = getIntEnvOrDefault("UPGRADE_COMPUTE_THRESHOLD_PERCENT", 90)
 	Config.Upgrade.DriveThresholdPercent = getIntEnvOrDefault("UPGRADE_DRIVE_THRESHOLD_PERCENT", 90)
@@ -638,7 +638,7 @@ func ConfigureEnv(ctx context.Context) {
 
 	Config.Metrics.Clusters.Enabled = getBoolEnvOrDefault("METRICS_CLUSTERS_ENABLED", true)
 	Config.Metrics.Clusters.PollingRate = getDurationEnvOrDefault("METRICS_CLUSTERS_POLLING_RATE", time.Second*60)
-	Config.Metrics.Clusters.Image = env.GetString("METRICS_CLUSTERS_IMAGE", "docker.io/library/nginx:1.27.3")
+	Config.Metrics.Clusters.Image = env.GetString("METRICS_CLUSTERS_IMAGE", "registry.access.redhat.com/ubi9/nginx-126:9.9-1797510611")
 	Config.Metrics.Clusters.NodeSelector = getMapEnvOrDefault("METRICS_CLUSTERS_NODE_SELECTOR", nil)
 	Config.Metrics.Containers.Enabled = getBoolEnvOrDefault("METRICS_CONTAINERS_ENABLED", true)
 	Config.Metrics.Containers.PollingRate = getDurationEnvOrDefault("METRICS_CONTAINERS_POLLING_RATE", time.Second*60)

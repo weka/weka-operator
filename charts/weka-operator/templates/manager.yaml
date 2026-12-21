@@ -174,7 +174,7 @@ spec:
             - name: ENVOY_IMAGE
               value: "{{ .Values.envoyImage | default "docker.io/envoyproxy/envoy:v1.31-latest" }}"
             - name: WEKA_MAINTENANCE_IMAGE
-              value: "{{ .Values.maintenanceImage | default "quay.io/weka.io/busybox:1.37.0" }}"
+              value: "{{ .Values.maintenanceImage | default "registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055" }}"
             - name: WEKA_MAINTENANCE_IMAGE_PULL_SECRET
               value: "{{ .Values.maintenanceImagePullSecret | default "" }}"
             {{- if .Values.otelPackagesInstallerImage }}

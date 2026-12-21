@@ -84,7 +84,7 @@ envoyImage: "docker.io/envoyproxy/envoy:v1.31-latest"
 # -- Image used for maintenance pods; can be overridden with any other basic linux image.
 # If required, a pull secret for it can be set with `maintenanceImagePullSecret` (commented out by default).
 # @section -- Images
-maintenanceImage: quay.io/weka.io/busybox:1.37.0
+maintenanceImage: registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055
 # maintenanceImagePullSecret: ""
 # Weka Home connection settings, used by various operations that are not in the context of a
 # WekaCluster/WekaContainer (for example GC of persistent storage, removal of tombstones).
@@ -364,7 +364,7 @@ metrics:
   clusters:
     enabled: true
     pollingRate: 60s
-    image: docker.io/library/nginx:1.27.3
+    image: registry.access.redhat.com/ubi9/nginx-126:9.9-1797510611
     # nodeSelector:
     #   weka.io/monitoring: "true"
   # -- Container-level metrics. `enabled` toggles it, `pollingRate` is the polling interval and
