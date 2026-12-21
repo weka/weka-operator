@@ -15,9 +15,6 @@ image:
   # @default -- the chart version
   # @section -- Images
   tag: ""
-# -- kube-rbac-proxy sidecar image, used in front of the operator metrics endpoint.
-# @section -- Images
-kubeProxyImage: "quay.io/brancz/kube-rbac-proxy:v0.21.0"
 
 # -- Driver builder images. `default` is the Ubuntu 22 builder, `ubuntu24` is used for Ubuntu 24 nodes, and
 # `nixos` holds NixOS builders keyed by the gcc major of the NixOS kernel they are built for
@@ -142,18 +139,16 @@ maxWorkers:
 # @ignored
 wekaAllocZombieDeleteAfter: 5m
 
-# -- Bind address of the operator metrics endpoint.
+# -- Bind address of the operator metrics endpoint. Served over HTTPS; scrapers authenticate with a bearer token and
+# need the `<prefix>-metrics-reader` ClusterRole.
 # @section -- Networking & ports
-operatorMetricsBindAddress: "127.0.0.1:8080"
+operatorMetricsBindAddress: ":8443"
 # -- Bind address of the node-agent metrics endpoint.
 # @section -- Networking & ports
 nodeAgentMetricsBindAddress: ":8090"
 # -- Bind address of the operator health probe endpoint.
 # @section -- Networking & ports
 healthProbeBindAddress: ":8081"
-# -- Port of the kube-rbac-proxy sidecar, which serves the operator metrics over HTTPS.
-# @section -- Networking & ports
-kubeRbacProxyPort: 8443
 
 # -- OpenShift (OCP) settings: hugepages provisioning through a Tuned profile and CSI SELinux policy
 # placement.
@@ -210,7 +205,7 @@ manager:
   # @section -- Operator runtime & logging
   nodeSelector: {}
   # -- Run the operator pod with hostNetwork, for clusters where the control plane can't reach pod IPs. Its ports
-  # (`webhookPort`, `kubeRbacProxyPort`, and the health and metrics bind addresses) then bind on the node and must be
+  # (`webhookPort` and the health and metrics bind addresses) then bind on the node and must be
   # free there; a rollout needs a second eligible node. Sets dnsPolicy to ClusterFirstWithHostNet. Can't be combined
   # with `enableClusterApi`.
   # @section -- Networking & ports

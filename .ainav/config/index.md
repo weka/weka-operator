@@ -17,7 +17,7 @@ Use this map for operator settings, deployment templates and CRD definitions.
 - Capacity constraints: `CapacityPlannerConfig` (both planners), `ClusterCapacityConfig` (clusterCapacity), wired by `allocator.CapacityConstraintsFromConfig`; Helm `capacityPlannerConstraints` (algorithm), `capacityPlanner` (toolbox pod). See the [Helm constraints table](../../doc/operator/deployment/cluster-capacity.md) and [planner map](../controllers/wekacluster-drive-planning.md).
 - Pod security: `resources/security_context.go` (`ApplySecurityProfile`, `mergePodSecurityContext`) applies `WEKA_POD_SECURITY_CONTEXT` / Helm `podSecurityContext`.
 - Management proxy: [management-proxy.md](../controllers/management-proxy.md).
-- Operator pod network: `manager.hostNetwork`, `webhookPort`, `kubeRbacProxyPort` and the health/metrics bind addresses → `templates/manager.yaml` (`weka-operator.addressPort`); `WEBHOOK_PORT` in `env.go`.
+- Operator pod network: `manager.hostNetwork`, `webhookPort` and the health/metrics bind addresses → `templates/manager.yaml` (`weka-operator.addressPort`); `WEBHOOK_PORT` in `env.go`.
 - Generated API reference: `doc/api_dump/` (do not edit); shared conditions: `api/v1alpha1/condition/conditions.go`.
 - Extra volumes: Helm `manager.extraVolumes`/`extraVolumeMounts` (operator pod); WekaCluster `spec.podConfig`, WekaClient and WekaContainer `spec`. See [extra-volumes.md](../../doc/operator/deployment/extra-volumes.md).
 - Removed-node backend cleanup: `CLEANUP_REMOVED_NODES` / Helm `cleanupRemovedNodes`, logic in `wekacontainer/funcs_handle_node_statuses.go`. See [helm-install.md](../../doc/operator/deployment/helm-install.md).

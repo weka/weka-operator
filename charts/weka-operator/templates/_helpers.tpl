@@ -67,3 +67,14 @@ Port of a bind address (":8081" -> 8081).
 {{- define "weka-operator.addressPort" -}}
 {{- . | toString | splitList ":" | last }}
 {{- end }}
+
+{{- /* The operator metrics bind address as rendered. A loopback host is widened to all interfaces with the same
+       port: the metrics Service cannot reach a loopback listener, and the endpoint authenticates every request. */}}
+{{- define "weka-operator.metricsBindAddress" -}}
+{{- $addr := .Values.operatorMetricsBindAddress | default "" | toString }}
+{{- if has (regexReplaceAll ":[0-9]+$" $addr "") (list "127.0.0.1" "localhost" "[::1]") }}
+{{- printf ":%s" (include "weka-operator.addressPort" $addr) }}
+{{- else }}
+{{- $addr }}
+{{- end }}
+{{- end }}
