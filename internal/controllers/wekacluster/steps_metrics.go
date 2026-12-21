@@ -66,7 +66,7 @@ func GetMonitoringServiceLabels(cluster *weka.WekaCluster) map[string]string {
 func GetMonitoringServiceAnnotations() map[string]string {
 	return map[string]string{
 		"prometheus.io/scrape": "true",
-		"prometheus.io/port":   "80",
+		"prometheus.io/port":   "8080",
 		"prometheus.io/path":   "/metrics",
 	}
 }
@@ -493,21 +493,36 @@ func (r *wekaClusterReconcilerLoop) EnsureClusterMonitoringService(ctx context.C
 							Resources: resources.HelperContainerResources(),
 							Ports: []v1.ContainerPort{
 								{
-									ContainerPort: 80,
+									ContainerPort: 8080,
 								},
 							},
+							// A complete config under /tmp: the UBI nginx image runs as non-root, so it cannot write
+							// /etc/nginx or bind port 80, and its own default server already listens on 8080.
 							Command: []string{
 								"/bin/sh",
 								"-c",
-								`echo 'server {
-								listen 80;
-								location / {
-									root /data;
-									autoindex on;
-									default_type text/plain;
-								}
-							}' > /etc/nginx/conf.d/default.conf &&
-							nginx -g 'daemon off;'`,
+								`cat > /tmp/nginx.conf <<'CONF'
+pid /tmp/nginx.pid;
+error_log /dev/stderr;
+events {}
+http {
+	access_log off;
+	client_body_temp_path /tmp/client_body;
+	proxy_temp_path /tmp/proxy;
+	fastcgi_temp_path /tmp/fastcgi;
+	uwsgi_temp_path /tmp/uwsgi;
+	scgi_temp_path /tmp/scgi;
+	server {
+		listen 8080;
+		location / {
+			root /data;
+			autoindex on;
+			default_type text/plain;
+		}
+	}
+}
+CONF
+exec nginx -c /tmp/nginx.conf -g 'daemon off;'`,
 							},
 							VolumeMounts: []v1.VolumeMount{
 								{
