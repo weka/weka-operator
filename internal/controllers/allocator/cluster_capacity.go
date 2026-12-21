@@ -46,6 +46,7 @@ func CapacityConstraintsFromConfig() *capacityplanner.CapacityConstraints {
 		QlcCapacityPerCoreGiB:             cfg.QlcCapacityPerCoreGiB,
 		MinChunkSizeGiB:                   MinChunkSizeGiB,
 		EnforceMinDrivesPerTypePerCore:    globalconfig.Config.DriveSharing.EnforceMinDrivesPerTypePerCore,
+		MaxVirtualDrivesPerCore:           globalconfig.Config.DriveSharing.MaxVirtualDrivesPerCore,
 		ImbalanceFactor:                   cfg.ImbalanceFactor, // env defaults to 8.0; <= 0 disables the heterogeneous fallback
 		HugepagesPerCoreMiB:               capacityplanner.HugepagesPerCoreMiB,
 		MemoryBaseMiB:                     capacityplanner.MemoryBaseMiB,
@@ -68,14 +69,15 @@ func CapacityConstraintsFromConfig() *capacityplanner.CapacityConstraints {
 	}
 }
 
-// ConstraintsForClusterSpec builds CapacityConstraintsFromConfig() and layers the three cluster-derived
-// overrides (per-role DPDK base memory, CpuPolicy) on top, so the planner's node-fit gate reserves
-// hugepages/CPU exactly as the scheduler will for containers built from this spec.
+// ConstraintsForClusterSpec builds CapacityConstraintsFromConfig() and layers the cluster-derived overrides
+// (per-role DPDK base memory, CpuPolicy, extra cores, additional memory, explicit hugepages) on top, so the
+// planner's node-fit gate reserves hugepages/CPU/memory exactly as the scheduler will for containers built
+// from this spec.
 func ConstraintsForClusterSpec(spec *weka.WekaClusterSpec) *capacityplanner.CapacityConstraints {
 	return ApplyClusterSpecOverrides(CapacityConstraintsFromConfig(), spec)
 }
 
-// ApplyClusterSpecOverrides layers the same three cluster-derived overrides onto an existing
+// ApplyClusterSpecOverrides layers the same cluster-derived overrides onto an existing
 // CapacityConstraints in place, for callers (weka-capacity's plan command) whose base constraints
 // come from somewhere other than CapacityConstraintsFromConfig() (e.g. CLI --constraint overrides via
 // loadConstraints) and so can't start from ConstraintsForClusterSpec without discarding them.
@@ -83,6 +85,12 @@ func ApplyClusterSpecOverrides(cons *capacityplanner.CapacityConstraints, spec *
 	cons.DriveDpdkPerCoreMiB = utils.GetDpdkBaseMemoryMbByRole(spec, weka.WekaContainerModeDrive)
 	cons.ComputeDpdkPerCoreMiB = utils.GetDpdkBaseMemoryMbByRole(spec, weka.WekaContainerModeCompute)
 	cons.CpuPolicy = spec.CpuPolicy
+	cons.DriveAdditionalMemoryMiB = spec.AdditionalMemory.Drive
+	cons.ComputeAdditionalMemoryMiB = spec.AdditionalMemory.Compute
+	if d := spec.Dynamic; d != nil {
+		cons.DriveExtraCores, cons.ComputeExtraCores = d.DriveExtraCores, d.ComputeExtraCores
+		cons.DriveHugepagesMiB, cons.ComputeHugepagesMiB = d.DriveHugepages, d.ComputeHugepages
+	}
 	return cons
 }
 

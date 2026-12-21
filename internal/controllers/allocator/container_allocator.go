@@ -512,17 +512,10 @@ func buildDriveCapacityMap(ctx context.Context, availableSharedDrives []domain.S
 		}
 	}
 
-	// Calculate claimed capacity per physical drive from existing allocations
-	for i := range containers {
-		container := containers[i]
-		if container.Status.Allocations == nil {
-			continue
-		}
-		for _, vd := range container.Status.Allocations.VirtualDrives {
-			if driveCapacity, exists := driveCapacities[vd.PhysicalUUID]; exists {
-				driveCapacity.claimedCapacity += vd.CapacityGiB
-				driveCapacity.availableCapacity = driveCapacity.totalCapacity - driveCapacity.claimedCapacity
-			}
+	for uuid, claimed := range ClaimedSharedDriveGiB(containers) {
+		if driveCapacity, exists := driveCapacities[uuid]; exists {
+			driveCapacity.claimedCapacity = claimed
+			driveCapacity.availableCapacity = driveCapacity.totalCapacity - claimed
 		}
 	}
 
@@ -535,6 +528,19 @@ func buildDriveCapacityMap(ctx context.Context, availableSharedDrives []domain.S
 	logger.Debug("Physical drive capacities", "details", perDriveCapacities)
 
 	return driveCapacities
+}
+
+// ClaimedSharedDriveGiB is the GiB of each shared drive, by physical UUID, that containers' virtual drives hold.
+func ClaimedSharedDriveGiB(containers []weka.WekaContainer) map[string]int {
+	claimed := map[string]int{}
+	for i := range containers {
+		if allocs := containers[i].Status.Allocations; allocs != nil {
+			for _, vd := range allocs.VirtualDrives {
+				claimed[vd.PhysicalUUID] += vd.CapacityGiB
+			}
+		}
+	}
+	return claimed
 }
 
 // filterAndSortUsableDrives filters drives by minimum capacity and sorts them by available capacity (descending)
@@ -718,106 +724,27 @@ func (a *ContainerResourceAllocator) allocateSharedDrivesByCapacityWithTypes(ctx
 		qlcDriveCapacities = buildDriveCapacityMap(ctx, qlcDrives, containers)
 	}
 
-	// Iterative allocation: try TLC with increasing min until QLC succeeds
-	// Combined constraint: numCores <= tlcDrives + qlcDrives <= maxDrives
-	var allVirtualDrives []weka.VirtualDrive
-	var lastTlcError, lastQlcError error
-
-	// Determine TLC min range based on whether we have both types and constraint mode
-	// For reallocation, relax the min constraint since we're adding incremental capacity
-	var tlcMinStart, tlcMinEnd int
 	effectiveMaxDrives := maxDrives
 	if isReallocation {
 		effectiveMaxDrives = remainingMaxDrives
 	}
-
-	switch {
-	case tlcCapacityNeeded == 0:
-		// QLC only: skip TLC iteration
-		tlcMinStart = 0
-		tlcMinEnd = 0
-	case isReallocation:
-		// Reallocation mode: no minimum constraint, just need at least 1 drive
-		// The combined constraint (existing + new >= numCores) is already satisfied by existing drives
-		tlcMinStart = 1
-		tlcMinEnd = max(1, effectiveMaxDrives)
-	case qlcCapacityNeeded == 0 || globalconfig.Config.DriveSharing.EnforceMinDrivesPerTypePerCore:
-		// TLC only OR per-type constraint: must have exactly numCores TLC drives (no iteration)
-		tlcMinStart = numCores
-		tlcMinEnd = numCores
-	default:
-		// Combined constraint with mixed types: iterate from 1 to numCores
-		tlcMinStart = 1
-		tlcMinEnd = numCores
-	}
-
-	for tlcMin := tlcMinStart; tlcMin <= tlcMinEnd; tlcMin++ {
-		allVirtualDrives = make([]weka.VirtualDrive, 0)
-
-		// Allocate TLC drives
-		if tlcCapacityNeeded > 0 {
-			tlcDrives, err := allocateSingleDriveType(ctx, "TLC", tlcCapacityNeeded, tlcMin, effectiveMaxDrives, tlcDriveCapacities)
-			if err != nil {
-				lastTlcError = err
-				continue // Try next tlcMin
+	var tlcVirtualDrives, qlcVirtualDrives []weka.VirtualDrive
+	_, _, err := capacityplanner.SplitContainerDrives(tlcCapacityNeeded, qlcCapacityNeeded, numCores, effectiveMaxDrives, isReallocation,
+		globalconfig.Config.DriveSharing.EnforceMinDrivesPerTypePerCore,
+		func(qlc bool, need, minDrives, maxDrives int) (int, error) {
+			if qlc {
+				vds, err := allocateSingleDriveType(ctx, "QLC", need, minDrives, maxDrives, qlcDriveCapacities)
+				qlcVirtualDrives = vds
+				return len(vds), err
 			}
-			allVirtualDrives = append(allVirtualDrives, tlcDrives...)
-		}
-
-		// Allocate QLC drives with adjusted constraints
-		if qlcCapacityNeeded > 0 {
-			// Determine QLC min based on constraint mode and reallocation status
-			var qlcMin int
-			switch {
-			case isReallocation:
-				// Reallocation mode: no minimum constraint, just need at least 1 drive
-				qlcMin = 1
-			case globalconfig.Config.DriveSharing.EnforceMinDrivesPerTypePerCore:
-				// Per-type constraint: QLC must have at least numCores drives
-				qlcMin = numCores
-			default:
-				// Combined constraint: QLC min ensures combined total >= numCores
-				qlcMin = max(1, numCores-len(allVirtualDrives))
-			}
-			qlcMax := effectiveMaxDrives - len(allVirtualDrives)
-
-			qlcDrives, err := allocateSingleDriveType(ctx, "QLC", qlcCapacityNeeded, qlcMin, qlcMax, qlcDriveCapacities)
-			if err != nil {
-				lastQlcError = err
-				continue // Try next tlcMin
-			}
-			allVirtualDrives = append(allVirtualDrives, qlcDrives...)
-		}
-
-		// Both allocations succeeded
-		break
+			vds, err := allocateSingleDriveType(ctx, "TLC", need, minDrives, maxDrives, tlcDriveCapacities)
+			tlcVirtualDrives = vds
+			return len(vds), err
+		})
+	if err != nil {
+		return nil, err
 	}
-
-	// Check if allocation succeeded
-	expectedTotalDrives := 0
-	if tlcCapacityNeeded > 0 {
-		expectedTotalDrives++ // At least 1 TLC drive expected
-	}
-	if qlcCapacityNeeded > 0 {
-		expectedTotalDrives++ // At least 1 QLC drive expected
-	}
-
-	// For reallocation, skip numCores check since existing drives already satisfy the constraint
-	minDrivesRequired := numCores
-	if isReallocation {
-		minDrivesRequired = expectedTotalDrives // Only require that we allocated something for each type needed
-	}
-
-	if len(allVirtualDrives) < expectedTotalDrives || len(allVirtualDrives) < minDrivesRequired {
-		// Return the most relevant error
-		if lastQlcError != nil {
-			return nil, lastQlcError
-		}
-		if lastTlcError != nil {
-			return nil, lastTlcError
-		}
-		return nil, fmt.Errorf("failed to allocate virtual drives: could not satisfy combined constraint of %d minimum drives", minDrivesRequired)
-	}
+	allVirtualDrives := slices.Concat(tlcVirtualDrives, qlcVirtualDrives)
 
 	logger.Info("Successfully allocated all virtual drives with drive types",
 		"totalVirtualDrives", len(allVirtualDrives),
@@ -828,59 +755,24 @@ func (a *ContainerResourceAllocator) allocateSharedDrivesByCapacityWithTypes(ctx
 	return allVirtualDrives, nil
 }
 
-// tryAllocateStrategy attempts to allocate virtual drives according to the given strategy
-// Returns true if allocation is possible, along with the allocation plan
+// tryAllocateStrategy places the strategy's drives on usableDrives with capacityplanner.PlaceDriveSizes.
 func tryAllocateStrategy(usableDrives []*physicalDriveCapacity, strategy AllocationStrategy) (bool, []virtualDriveAllocationPlan) {
-	if len(usableDrives) == 0 {
+	free := make([]int, len(usableDrives))
+	for i, ud := range usableDrives {
+		free[i] = ud.availableCapacity
+	}
+	disk, ok := capacityplanner.PlaceDriveSizes(strategy.DriveSizes, free)
+	if !ok {
 		return false, nil
 	}
-
-	// Make a copy of available capacities for simulation
-	availableCapacities := make([]int, len(usableDrives))
-	for i, ud := range usableDrives {
-		availableCapacities[i] = ud.availableCapacity
+	allocPlan := make([]virtualDriveAllocationPlan, 0, len(disk))
+	for i, d := range disk {
+		allocPlan = append(allocPlan, virtualDriveAllocationPlan{
+			physicalUUID: usableDrives[d].drive.PhysicalUUID,
+			capacityGiB:  strategy.DriveSizes[i],
+			serial:       usableDrives[d].drive.Serial,
+		})
 	}
-
-	allocPlan := make([]virtualDriveAllocationPlan, 0, len(strategy.DriveSizes))
-
-	// Try to allocate each drive in the strategy
-	for _, driveSizeGiB := range strategy.DriveSizes {
-		allocated := false
-
-		// Find a physical drive with sufficient capacity
-		// Start from the one with most available capacity
-		for j := range usableDrives {
-			if availableCapacities[j] < driveSizeGiB {
-				continue
-			}
-			// Allocate from this drive
-			allocPlan = append(allocPlan, virtualDriveAllocationPlan{
-				physicalUUID: usableDrives[j].drive.PhysicalUUID,
-				capacityGiB:  driveSizeGiB,
-				serial:       usableDrives[j].drive.Serial,
-			})
-			availableCapacities[j] -= driveSizeGiB
-			allocated = true
-
-			// Re-sort to maintain distribution (drive with most capacity first)
-			// This is a simple bubble-down of the used drive
-			for k := j; k < len(usableDrives)-1; k++ {
-				if availableCapacities[k] < availableCapacities[k+1] {
-					availableCapacities[k], availableCapacities[k+1] = availableCapacities[k+1], availableCapacities[k]
-					usableDrives[k], usableDrives[k+1] = usableDrives[k+1], usableDrives[k]
-				} else {
-					break
-				}
-			}
-			break
-		}
-
-		if !allocated {
-			// Cannot allocate this drive
-			return false, nil
-		}
-	}
-
 	return true, allocPlan
 }
 
@@ -893,7 +785,7 @@ func allocateSingleDriveType(ctx context.Context,
 	maxDrives int,
 	driveCapacities map[string]*physicalDriveCapacity,
 ) ([]weka.VirtualDrive, error) {
-	generator := NewAllocationStrategyGenerator(capacityNeeded, minDrives, MinChunkSizeGiB, driveCapacities, maxDrives)
+	generator := NewAllocationStrategyGenerator(capacityNeeded, minDrives, driveCapacities, maxDrives)
 
 	done := make(chan struct{})
 	defer func() {

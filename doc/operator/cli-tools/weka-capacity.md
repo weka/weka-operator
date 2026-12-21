@@ -85,9 +85,10 @@ reads from its environment:
 Constraint override flags (each optional; unset ⇒ keep the scraped/base value):
 
 `--tlc-per-core-gib`, `--qlc-per-core-gib`, `--imbalance-factor`, `--deadband-fraction`,
-`--max-compute-cores-per-node`, `--min-growth-fraction`, `--max-overprovision-fraction`,
+`--max-cores-per-container`, `--min-growth-fraction`, `--max-overprovision-fraction`,
 `--enable-dynamic-drive-scaling`, `--allow-single-parity`, `--hugepages-tlc-ratio`,
-`--hugepages-qlc-ratio`.
+`--hugepages-qlc-ratio`, `--compute-to-tlc-drive-core-ratio`, `--compute-to-qlc-drive-core-ratio`,
+`--full-drives-compute-to-drive-core-ratio`.
 
 `MinChunkSizeGiB` is a compile-time constant — surfaced in the output but not overridable.
 

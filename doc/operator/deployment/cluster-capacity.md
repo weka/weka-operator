@@ -153,13 +153,14 @@ elsewhere you will see a pointer back to this section rather than a repeat.
   [Deletion and replanning](#deletion-and-replanning).
 
 - **Deferral guard — `ClusterCapacityDeferred`.** While any drive container is **alive but never
-  scheduled** (`Status.NodeAffinity == ""` — typically one the planner just *created* during a grow
-  whose pod hasn't landed, or one whose node was removed), it counts toward `current` but is **not
-  yet** in the growable FD set. Planning against that incomplete snapshot would grow-only
+  scheduled** (`Status.NodeAffinity == ""` and carrying drive capacity — typically one the planner just
+  *created* during a grow whose pod hasn't landed; a container that is being deleted is ignored), it counts
+  toward `current` but is **not yet** in the growable FD set. Planning against that incomplete snapshot would grow-only
   **concentrate** the fixed total onto the already-placed FDs, so the operator emits
   `ClusterCapacityDeferred` and returns a no-op, retrying until it lands. Routine pod deletion never
   triggers this. The same event also reports a plan that only waits for a deleted drive container
-  (its **CR** deleted) to finish leaving the one node that fits — see [§R1](#deletion-and-replanning).
+  (its **CR** deleted) to finish leaving the node the plan needs: the event is emitted instead of
+  `ClusterCapacityInfeasible` when the plan would succeed with those nodes freed, and the retry is every 15s — see [§R1](#deletion-and-replanning).
 
 - **Applying a grow — depends on `enableDynamicDriveScalingForSharedDrives`.** **By default
   (`false`) existing containers are never grown in place** — every grow lands on **new** containers
@@ -168,7 +169,12 @@ elsewhere you will see a pointer back to this section rather than a repeat.
   growing an existing container adds virtual drives **live** when the increase fits the container's
   current cores/hugepages (a drive *capacity*-only increase). A grow never lowers a container's cores: it
   keeps the larger of its current count and the count it needs (from its capacity, or a pinned
-  `driveCores`). A grow
+  `driveCores`). Every grow adds at least one whole
+  384 GiB virtual drive of each type it grows, the smallest the allocator adds: a smaller grow is rounded up,
+  which can exceed `maxOverProvisionFraction` and leave failure domains unequal by less than one drive per
+  container, and the plan is refused
+  when the host has no room for a whole drive. A grow that needs more drive slots
+  than its cores give (see [Fitting the disks](#fitting-the-disks)) gets more cores. A grow
   that needs **more cores or hugepages** is **deferred** — the operator writes the new spec, the container
   sets `status.podOutdated` and emits `PodOutdated`, and the pod is replaced when
   [pod rotation](../operations/pod-rotation.md) is enabled, otherwise only after you **manually terminate the
@@ -178,10 +184,12 @@ elsewhere you will see a pointer back to this section rather than a repeat.
 
 - **Usable capacity per pool is gated by the smallest failure domain.** A failure domain smaller
   than the rest adds raw capacity but **zero usable capacity** — usable is bounded by the minimum
-  per-FD size across the pool. Therefore the planner only creates new failure domains at the
-  **uniform per-FD chunk `T`** (the smallest existing per-FD capacity, floored at MinChunk). A
-  candidate node whose headroom is below `T` is never opened as a new FD, and no sub-`T` FD is ever
-  created. The uniform-FD rule is unconditional.
+  per-FD size across the pool. Therefore the planner creates `k` equal new failure domains of
+  `ceil(delta / k)` each (Step A), at least MinChunk and at most `ceil(desiredRaw / minFdNum)`; the
+  smallest existing per-FD capacity `T0` (floored at MinChunk) only bounds how many are created and the
+  uniform level an in-place grow raises the existing FDs to (Step B). A candidate node that cannot hold
+  the new FD's size is never opened, and no sub-MinChunk FD is ever created. The uniform-FD rule is
+  unconditional.
 
 - **Never auto-shrink.** Lowering the target (or shifting `driveTypesRatio` away from a type) is a
   **no-op**; when the resulting over-provision exceeds `maxOverProvisionFraction` it emits
@@ -240,12 +248,16 @@ expressed with two primitives:
 - **`selectUniform`** picks the per-FD chunk `T` and FD count `N`. It is uniform-or-infeasible: if no
   `(N, T)` tiles the candidate FDs evenly up to the target, the pool is infeasible.
 - **`placeUniform`** makes each chosen FD hold **exactly `T`**, split evenly across the FD's member
-  hosts. Per host it **grows** the existing container (same-pool top-up, or cross-pool TLC→mixed
-  conversion) or **creates** a new one. An FD that cannot reach `T` is rolled back and skipped — never
+  hosts. Per host it **grows** the existing container (same-pool top-up, or cross-pool conversion of
+  a TLC-only or QLC-only container to mixed) or **creates** a new one. An FD that cannot reach `T` is rolled back and skipped — never
   left sub-`T`. A candidate FD counts only if every member host can hold its even share of `T`; a
   multi-host FD's total free space is not enough. When that refuses the plan, it is planned once more
   counting each FD by its hosts' total free space: an FD that cannot split `T` is rolled back, and the
   plan is used if the other FDs still cover the target within `capacityDeadbandFraction`.
+- A host is screened as a candidate as if it needed a new container's base (management core and base
+  memory), also when it already holds, or gets in the same plan, a drive container of this cluster that the
+  pool would join. On a host whose CPU or memory fits only one base, the second pool then goes to other
+  hosts, or the plan is refused, although placement itself would charge no second base.
 
 ```
 planPool(pool, desiredRaw, inventory):                 # pool is TLC or QLC, planned independently
@@ -308,23 +320,43 @@ unavailable, so a raise is met entirely by Step A (new FDs) or is infeasible.
 A node can host a new container — or absorb an in-place extension — only if it has enough of **all
 of**: drive capacity of that type, CPU cores, **hugepages including the per-core DPDK base**, and
 **memory/RSS**. Every figure is **net of** what other clusters and this cluster's own containers
-already consume on the node. The per-container virtual-drive count is capped at
-`maxVirtualDrivesPerCore × NumCores`. If a node can't fit, the planner records the binding reason
-(e.g. "node X: hugepages short by N MiB").
+already consume on the node: an existing container is charged what its pod requests (its actual cores,
+extra cores, hugepages and memory), or what its capacity needs if that is more. If a node can't fit, the
+planner records the binding reason (e.g. "node X: hugepages short by N MiB").
 
-The planner models each drive container with these coefficients (the container controller computes
-the authoritative pod values when it builds the pod):
+The planner charges a new container what its pod will request, with the same functions the pod is built
+from:
 
 | Coefficient | Value | Used for |
 |---|---|---|
-| hugepages per drive core | 1600 MiB **+ DPDK base/core** | drive node-fit estimate |
+| hugepages per drive core | 1600 MiB **+ DPDK base/core**, or the template's `driveHugepages` per container when set | drive node fit |
 | DPDK base memory per core | 64 MiB default, per-role (overridable via `DpdkBaseMemoryMb`) | added to drive **and** compute hugepage reservation |
-| base memory per drive container | 8000 MiB | drive node-fit estimate |
-| memory per drive core | 3000 MiB | drive node-fit estimate |
+| drive pod memory | 8000 + 3000 × (cores + `driveExtraCores`) MiB + `additionalMemory.drive` | drive node fit |
+| compute pod memory | 6700 + 5200 × (cores + `computeExtraCores`) MiB + `additionalMemory.compute` | compute node fit |
+| CPU | the pod's request for its cores plus `driveExtraCores` / `computeExtraCores` and the management core | drive and compute node fit |
+| compute hugepages | capacity-based, or the template's `computeHugepages` when set | compute node fit |
 
 A node's **headroom for a pool** is the **minimum** of: remaining drive capacity; cores × per-core
 capacity; hugepages ÷ (1600 + DPDK base/core) × per-core capacity; and (memory − base) ÷ 3000 ×
-per-core capacity — each net of other and own consumption. Reserving the same `1600 + DPDK base`
+per-core capacity — each net of other and own consumption, where a new container's base is its pod
+memory without data cores (and its CPU base includes its extra cores). A `driveHugepages` smaller than a
+container's cores need (1600 + DPDK base per core, whether its capacity, a pinned `driveCores` or its drive
+slots set them) refuses that container: its pod would run with too few hugepages.
+
+#### Fitting the disks
+
+The allocator splits a container's capacity into virtual drives under three rules: each drive sits on one
+disk, each is at least 384 GiB, and a container holds at most `maxVirtualDrivesPerCore` (8) drives per core,
+counting the drives it already has. A node's capacity counts only disks with at least 384 GiB free, and for
+every container it creates or grows the planner runs the allocator's own split on the node's free space per
+disk (the same code the allocator allocates with):
+
+- a split that fits only with more drive slots gets more cores, up to `maxCoresPerContainer` (a pinned
+  `driveCores` is never raised and is refused instead);
+- a split that doesn't fit at all refuses the plan with the node, the capacity and each disk's free space.
+
+While an allocation on a node is still in progress (a container's spec is ahead of its virtual drives), the
+node's disks are not known yet, and its containers are checked on its total free capacity only. Reserving the same `1600 + DPDK base`
 per core that `GetContainerHugepages` requests keeps the fit-gate aligned with the scheduler's real
 `hugepages-2Mi` request (otherwise pools would co-locate and the scheduler would reject them with
 *Insufficient hugepages-2Mi*).
@@ -332,7 +364,7 @@ per core that `GetContainerHugepages` requests keeps the fit-gate aligned with t
 ### Compute sizing
 
 Compute is sized **after drive placement**, from `requiredComputeCores`, bounded by the **real
-post-drive per-node core/hugepage headroom**.
+post-drive per-node core, hugepage and memory headroom**.
 
 `requiredComputeCores` is a **configurable ratio over the drive cores with a hard 1:1 floor**:
 
@@ -1016,7 +1048,10 @@ reported only once the plan changes (`weka-capacity plan` always runs the planne
   on each host it splits its share over, so the cluster can have more containers than `driveContainers`.
   With both drive types it picks that many FDs and each pool fills the ones assigned to it. Fails fast below
   `minFdNum`, below the FDs already holding drive containers, when fewer FDs can take a container, when
-  a pool gets fewer than `minFdNum` of them, or with a per-container share below MinChunk. (Examples
+  a pool gets fewer than `minFdNum` of them, or with a per-container share below MinChunk. After planning,
+  the realized drive-container count (existing grown plus new) must equal `driveContainers`; otherwise the plan
+  is refused with "driveContainers=N cannot be honored: the plan resolves to M drive containers across the
+  available failure domains". (Examples
   [L, L2](#explicit-sizing-and-separate-compute-pool).)
 - **`driveCores`** — fixed per-container core count, at most `maxCoresPerContainer` (**19**; see the
   admission policy below). When a container's capacity needs more cores, or a node cannot host the pinned
@@ -1027,13 +1062,13 @@ reported only once the plan changes (`weka-capacity plan` always runs the planne
   explicit value exceeding per-node headroom (cores **or** hugepages), the compute-node count, or
   falling below `requiredComputeCores` fails fast.
 
-**Hugepages are not planner pins.** The per-role hugepages fields — `driveHugepages` /
-`driveHugepagesOffset`, `computeHugepages` / `computeHugepagesOffset` — are applied later by the
-container allocator, not consulted by the capacity planner. The planner sizes hugepages from cores;
-if you set these they apply **as-is** to every container of that role regardless of cores, and they
-never cause `ClusterCapacityInfeasible`. Prefer leaving them auto. The same goes for the per-role
-`*ExtraCores` fields (`driveExtraCores`, `computeExtraCores`, …): container-level overrides outside
-clusterCapacity planning.
+**Hugepages and extra cores are charged, not pinned.** The per-role hugepages fields — `driveHugepages`,
+`computeHugepages` — apply **as-is** to every container of that role regardless of cores, so the planner
+charges each new container that figure instead of its formula, and refuses a drive container whose cores
+need more than `driveHugepages` gives. The offsets (`driveHugepagesOffset`, `computeHugepagesOffset`) are not
+scheduling quantities and are not charged. `driveExtraCores` / `computeExtraCores` and
+`additionalMemory.drive` / `.compute` are charged to every new container of that role. Prefer leaving
+hugepages auto.
 
 ## Constraints
 
@@ -1049,9 +1084,13 @@ clusterCapacity planning.
 | `requiredComputeCores` cannot fit one-per-node on the compute nodes' headroom — cores **and** `hugepagesFor(count, cores)` MiB both required — (or `computeContainers` exceeds the compute-node count) |
 | explicit `computeCores` exceeds per-node compute core **or** hugepages headroom, or `computeContainers × computeCores < requiredComputeCores` |
 | a container's derived cores exceed `capacityPlannerConstraints.maxCoresPerContainer` (**19**), also with more failure domains when `driveContainers` is not pinned — raise `driveContainers` or lower `clusterCapacity` |
-| explicit `driveContainers < minFdNum`, below the FDs already holding drive containers, `> available FDs`, a pool gets fewer than `minFdNum` of the chosen FDs, or per-container share `< 384 GiB` |
+| explicit `driveContainers < minFdNum`, below the FDs already holding drive containers, `> available FDs`, a pool gets fewer than `minFdNum` of the chosen FDs, or per-container share `< 384 GiB`; also when the realized drive-container count differs from it ("driveContainers=N cannot be honored: the plan resolves to M drive containers across the available failure domains") |
 | explicit `driveCores` smaller than a container's capacity needs, or a node cannot host the pinned `driveCores` (when `driveContainers` is not pinned, after trying more failure domains) |
 | a new drive container's TLC (or QLC) is below its drive cores × 384 GiB while `enforceMinDrivesPerTypePerCore=true` (the default; with `false` only the total number of drives counts, each type split into drives of at least 384 GiB) — raise the TLC (or QLC) share of this cluster's `driveTypesRatio`, set the Helm value `driveSharing.enforceMinDrivesPerTypePerCore=false` (applies to all clusters), or raise `clusterCapacity`; see [Drive Sharing](../operations/drive-sharing.md#enforcemindrivespertypepercore) |
+| a container's capacity does not split into virtual drives on its node's disks (each drive on one disk, at least 384 GiB, at most `maxVirtualDrivesPerCore` per core), even with more cores up to `maxCoresPerContainer` — or with a pinned `driveCores` |
+| a grow below 384 GiB of a type on a host with no room for a whole 384 GiB drive (in-place growth only) |
+| `driveHugepages` below what a container's cores need (1600 + DPDK base MiB per core) |
+| compute nodes lack the memory a compute pod requests (6700 + 5200 × cores MiB + `additionalMemory.compute`) |
 | `stripeWidth < 3` or `redundancyLevel < 2`; `clusterCapacity <= 0` (hot spare is optional, `hotSpare >= 0`) |
 
 The event names the binding constraint (e.g. "QLC: only 4 of 6 required FDs have capacity",
@@ -1088,9 +1127,9 @@ advisories are suppressed for that reconcile (they describe placement that does 
 | `UnschedulableDriveContainer` | Warning | **Lands on the WekaContainer, not the Cluster.** The scheduler rejected the drive container's pod (`PodScheduled=False`/`Reason=Unschedulable`) for longer than the GC timeout, so it is deleted and its capacity re-placed on the next plan — possibly on a different node. Distinct from `ClusterCapacityDeferred` above: that fires while the pod might still schedule, this only once the scheduler has actually rejected it, so a pod merely `Pending` during a slow drive-signing step is left alone. |
 | `UnschedulableComputeContainer` | Warning | **Lands on the WekaContainer, not the Cluster.** The same rule applied to a compute container, so its cores are re-planned onto a node that can take them instead of being counted but never served. |
 | `ClusterCapacityShrink` | Normal | A pool's current capacity exceeds desired by **more than `maxOverProvisionFraction` × desired**. **Never auto-applied** — delete WekaContainers manually to shrink. (An in-cap over-provision from create-new rounding stays silent — see `ClusterCapacityOverProvisioned`.) |
-| `ClusterCapacityHeterogeneousGrowth` | Warning | The heterogeneous-fallback notice: a fresh balanced (uniform) set was created on spare nodes because a fresh per-FD chunk would dwarf the existing FDs; the old smaller drive containers can be deleted manually once data has migrated. |
+| `ClusterCapacityHeterogeneousGrowth` | Warning | The heterogeneous-fallback notice, emitted with a feasible plan: a fresh balanced (uniform) set was created on spare nodes because a fresh per-FD chunk would dwarf the existing FDs; the old smaller drive containers can be deleted manually once data has migrated. |
 | `ClusterCapacityOverProvisioned` | Normal | A pool was realized with uniformly-sized failure domains, and ceiling that uniform size lands up to one chunk above the desired raw (at most `maxOverProvisionFraction` × desired) — an intentional rounding, not reclaimable excess. The message names the pool, states the placement (growing existing FDs, adding new ones, or both), and reports the overshoot: `"<pool>: +N GiB covered by growing K existing failure domain(s), each sized to a uniform T GiB; this over-provisions the target by M GiB (within maxOverProvisionFraction=0.20) — intentional rounding to keep failure domains uniformly sized, not reclaimable excess (no manual shrink needed)"`. |
-| `ClusterCapacityInfeasible` | Warning | The plan is infeasible — no spare node has ≥ T free for a new FD, and either in-place growth is disabled, or the required grow is below `minGrowthFraction`, or the overshoot would exceed `maxOverProvisionFraction`. The operator waits (1-minute requeue) and creates/grows nothing. The message states the binding reason (e.g. "no spare node has N GiB free … Growing … would raise each by only X% (below minGrowthFraction=0.20)"). When a pool has **fewer than `minFdNum` candidate failure domains**, the message also appends a **breakdown** naming why each rejected node doesn't qualify — `no <pool> drive capacity`, `already hosts a <pool> container`, or `<drive capacity / cores / hugepages / memory> limits usable <pool> to N GiB (below the 384 GiB minimum chunk)` — with **nodes sharing a reason grouped into one clause** (e.g. `n4, n5, n6: no QLC drive capacity`; capped with `(+N more)` tails). |
+| `ClusterCapacityInfeasible` | Warning | The plan is infeasible — any [hard error](#constraints), e.g. no spare node can hold a new FD and either in-place growth is disabled, or the required grow is below `minGrowthFraction`, or the overshoot would exceed `maxOverProvisionFraction`. Not emitted when the plan would succeed once nodes hosting deleted drive containers are free (`ClusterCapacityDeferred` instead). The operator waits (1-minute requeue) and creates/grows nothing. The message states the binding reason (e.g. "no spare node has N GiB free … Growing … would raise each by only X% (below minGrowthFraction=0.20)"). When a pool has **fewer than `minFdNum` candidate failure domains**, the message also appends a **breakdown** naming why each rejected node doesn't qualify — `no <pool> drive capacity`, `already hosts a <pool> container`, or `<drive capacity / cores / hugepages / memory> limits usable <pool> to N GiB (below the 384 GiB minimum chunk)` — with **nodes sharing a reason grouped into one clause** (e.g. `n4, n5, n6: no QLC drive capacity`; capped with `(+N more)` tails). |
 | `PodOutdated` | Warning | Emitted by the **container** when its pod no longer matches the spec, for example after growth of an **existing** container; it names what changed. The pod is replaced when [pod rotation](../operations/pod-rotation.md) is enabled, otherwise by manual termination. Growth of existing containers happens only while `enableDynamicDriveScalingForSharedDrives` is `true` — **never in the default config** (`false`). |
 
 (Explicit compute/drive sizing that can't be satisfied is **not** a warning — it is a Hard error
