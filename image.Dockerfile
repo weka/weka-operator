@@ -47,4 +47,18 @@ RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
 FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:16e9e43d99e181463513cc84a514859b1abb9460f1c4d9e208da4b4e51cd5cc3 as final
 COPY --from=builder /dist/weka-operator /weka-operator
 COPY --from=builder /dist/weka-capacity /weka-capacity
+COPY LICENSE /licenses/LICENSE
+# The UBI base sets Red Hat's name/vendor/maintainer; certification rejects an image that keeps them.
+ARG VERSION=dev
+ARG RELEASE=1
+LABEL name="weka-operator" \
+      vendor="WEKA" \
+      maintainer="WEKA" \
+      version="${VERSION}" \
+      release="${RELEASE}" \
+      summary="WEKA Operator for Kubernetes" \
+      description="Deploys and manages WEKA clusters, clients and the WEKA CSI driver on Kubernetes and OpenShift." \
+      io.k8s.display-name="WEKA Operator" \
+      io.k8s.description="Deploys and manages WEKA clusters, clients and the WEKA CSI driver on Kubernetes and OpenShift." \
+      url="https://www.weka.io"
 ENTRYPOINT ["/weka-operator"]
