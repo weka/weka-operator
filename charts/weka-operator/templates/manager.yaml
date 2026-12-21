@@ -8,7 +8,6 @@
 {{- $metricsPort := include "weka-operator.addressPort" (.Values.operatorMetricsBindAddress | default ":8080") }}
 {{- /* --reuse-values upgrades from older charts lack these values */}}
 {{- $webhookPort := .Values.webhookPort | default 9443 }}
-{{- $kubeRbacProxyPort := .Values.kubeRbacProxyPort | default 8443 }}
 {{- $healthPort := include "weka-operator.addressPort" .Values.healthProbeBindAddress }}
 {{- /* hostPorts are rendered explicitly: the API server defaults them under hostNetwork, and Helm keeps a defaulted field after hostNetwork is turned off */}}
 {{- $hostNetwork := .Values.manager.hostNetwork }}
@@ -101,32 +100,6 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       containers:
-        - args:
-            - --secure-listen-address=0.0.0.0:{{ $kubeRbacProxyPort }}
-            - --upstream=http://127.0.0.1:{{ $metricsPort }}/
-            - --logtostderr=true
-            - --v=0
-          image: {{ .Values.kubeProxyImage }}
-          name: kube-rbac-proxy
-          ports:
-            - containerPort: {{ $kubeRbacProxyPort }}
-              {{- if $hostNetwork }}
-              hostPort: {{ $kubeRbacProxyPort }}
-              {{- end }}
-              name: https
-              protocol: TCP
-          resources:
-            limits:
-              cpu: 500m
-              memory: 128Mi
-            requests:
-              cpu: 5m
-              memory: 64Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
         - command:
             - /weka-operator
           ports:
@@ -136,7 +109,7 @@ spec:
               {{- if $hostNetwork }}
               hostPort: {{ $metricsPort }}
               {{- end }}
-              name: metrics
+              name: https
               protocol: TCP
             {{- end }}
             - containerPort: {{ $healthPort }}
@@ -251,7 +224,7 @@ spec:
             - name: HEALTH_PROBE_BIND_ADDRESS
               value: "{{ .Values.healthProbeBindAddress }}"
             - name: OPERATOR_METRICS_BIND_ADDRESS
-              value: "{{ .Values.operatorMetricsBindAddress }}"
+              value: "{{ include "weka-operator.metricsBindAddress" . }}"
             - name: ENABLE_LEADER_ELECTION
               value: "{{ .Values.enableLeaderElection }}"
             - name: ENABLE_CLUSTER_API

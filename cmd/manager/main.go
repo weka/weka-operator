@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -239,11 +241,14 @@ func startAsManager(ctx context.Context, logger logr.Logger) {
 		Metrics: metricsserver.Options{
 			BindAddress:    metricsAddr,
 			ExtraHandlers:  nil,
-			FilterProvider: nil,
+			SecureServing:  true,
+			FilterProvider: filters.WithAuthenticationAndAuthorization,
 			CertDir:        "",
 			CertName:       "",
 			KeyName:        "",
-			TLSOpts:        nil,
+			// HTTP/1.1 only: the metrics port is exposed to the pod network, and HTTP/2 stream handling has had
+			// denial-of-service CVEs (rapid reset); scrapers do not need it.
+			TLSOpts: []func(*tls.Config){func(c *tls.Config) { c.NextProtos = []string{"http/1.1"} }},
 		},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,

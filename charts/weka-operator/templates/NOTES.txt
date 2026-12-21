@@ -1,5 +1,9 @@
 Chart: {{ .Chart.Name }}
 Release: {{ .Release.Name }}
+{{- if ne (include "weka-operator.metricsBindAddress" .) (.Values.operatorMetricsBindAddress | default "" | toString) }}
+NOTE: operatorMetricsBindAddress {{ .Values.operatorMetricsBindAddress }} is served as {{ include "weka-operator.metricsBindAddress" . }}: the metrics
+      endpoint now serves HTTPS with token authentication itself (no kube-rbac-proxy sidecar). Remove the pin or set ":8443".
+{{- end }}
 ```
 {{- if .Values.gkeCompatibility.hugepageConfiguration.enabled}}
 WARNING: Automatic setup of hugepages on GKE nodes is enabled. This will
