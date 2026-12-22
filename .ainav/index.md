@@ -21,6 +21,7 @@ Entry point for AI navigation. Max 3 hops to any information.
 ```
 cmd/manager/main.go          # Operator entry point
 cmd/weka-capacity/           # Inventory exploration and dry-run planning CLI
+  serve.go, serve.html       # `serve`: read-only web UI and /api endpoints
 internal/capacityplanner/    # Pure capacity planners and Kubernetes inventory collection
 internal/controllers/        # All reconciliation logic
   wekacluster/              # Cluster lifecycle

@@ -210,6 +210,7 @@ func renderPlanJSON(d *planData) (string, error) {
 	out["warnings"] = d.Plan.Warnings
 	out["overProvisions"] = d.Plan.OverProvisions
 	out["shrinkEvents"] = d.Plan.ShrinkEvents
+	out["nodes"] = d.Nodes
 	out["summary"] = d.Summary
 	return jsonString(out)
 }

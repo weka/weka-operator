@@ -51,17 +51,42 @@ func loadConstraints(ctx context.Context, c client.Client, namespace string, f *
 		if err != nil {
 			return nil, err
 		}
+		// Only LoadCapacityEnv below must see the operator's values; put the process env back after it,
+		// so a later `serve` request with --from-operator=false does not inherit them.
+		prev := map[string]*string{}
+		defer func() {
+			for k, v := range prev {
+				if v == nil {
+					os.Unsetenv(k) //nolint:errcheck // os.Unsetenv cannot fail here
+				} else {
+					os.Setenv(k, *v) //nolint:errcheck // os.Setenv cannot fail here
+				}
+			}
+		}()
 		for k, v := range envMap {
+			if old, ok := os.LookupEnv(k); ok {
+				prev[k] = &old
+			} else {
+				prev[k] = nil
+			}
 			os.Setenv(k, v) //nolint:errcheck // overlay into the process so LoadCapacityEnv reads the operator's values; os.Setenv cannot fail here
 		}
 	}
 	if f.FullDrivesComputeToDriveCoreRatio != nil && *f.FullDrivesComputeToDriveCoreRatio <= 0 {
-		return nil, fmt.Errorf("--full-drives-compute-to-drive-core-ratio must be greater than 0, got %v", *f.FullDrivesComputeToDriveCoreRatio)
+		return nil, inputError{fmt.Errorf("--full-drives-compute-to-drive-core-ratio must be greater than 0, got %v", *f.FullDrivesComputeToDriveCoreRatio)}
 	}
 	globalconfig.LoadCapacityEnv()
 	cons := allocator.CapacityConstraintsFromConfig()
 	applyConstraintOverrides(cons, f) // flag overrides, top layer
 	return cons, nil
+}
+
+// validateFromOperator applies the flag's true/false choice to values that did not come through go-flags.
+func validateFromOperator(f *constraintFlags) error {
+	if v := f.FromOperator; v != "" && v != "true" && v != "false" {
+		return fmt.Errorf("invalid value %q for --from-operator: allowed values are true or false", v)
+	}
+	return nil
 }
 
 // scrapeEnabled reports whether the deployed-operator env scrape (layer 2) should run. The scrape is ON by

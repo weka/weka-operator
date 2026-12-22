@@ -61,7 +61,8 @@ type Consumer struct {
 	Role         string // drive | compute | <other mode>
 	TlcGiB       int
 	QlcGiB       int
-	Cores        int
+	Cores        int // physical CPUs the pod requests
+	NumCores     int // weka cores (spec.numCores); display only
 	HugepagesMiB int
 	MemoryMiB    int
 	// NilRatio flags a drive container whose DriveTypesRatio is nil, so ContainerCapacity is attributed
@@ -993,6 +994,7 @@ func consumerFrom(c *weka.WekaContainer, cons *capacityplanner.CapacityConstrain
 		Namespace:         c.Namespace,
 		Cluster:           owningClusterName(c),
 		Role:              string(c.Spec.Mode),
+		NumCores:          c.Spec.NumCores,
 		MarkedForDeletion: c.IsMarkedForDeletion(),
 	}
 	cpu := capacityplanner.CPURequestCores(&c.Spec, topo)

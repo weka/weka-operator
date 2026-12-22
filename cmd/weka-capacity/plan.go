@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/capacityplanner"
@@ -48,6 +50,8 @@ type planCommand struct {
 	SsdProxyVersion string `long:"ssdproxy-version" choice:"v1" choice:"v2" description:"The ssdproxy version the cluster image needs. Nodes whose ssdproxy runs the other version (node label weka.io/ssdproxy-version) get no new drive capacity, as in the operator. Unset skips this check: only the operator can read it from the image"`
 
 	Constraints constraintFlags `group:"Constraint overrides"`
+
+	operatorNamespace string
 }
 
 type computeRow struct {
@@ -86,34 +90,88 @@ type planData struct {
 	Summary         string
 	Deferred        string            // why the operator would not apply a plan now; "" when it would
 	ProxySkips      map[string]string // nodes that get no new drive capacity, and why
+	Nodes           []nodeChange
+}
+
+// nodeChange is one node's drive and compute containers of the cluster before and after the plan; nil
+// when the node has no container of that role either way.
+type nodeChange struct {
+	Node    string       `json:"node"`
+	FDValue string       `json:"fdValue"`
+	Drive   *driveChange `json:"drive"`
+	Compute *computeRow  `json:"compute"`
+}
+
+type driveChange struct {
+	FromTlcGiB int `json:"fromTlcGiB"`
+	ToTlcGiB   int `json:"toTlcGiB"`
+	FromQlcGiB int `json:"fromQlcGiB"`
+	ToQlcGiB   int `json:"toQlcGiB"`
+	FromCores  int `json:"fromCores"`
+	ToCores    int `json:"toCores"`
 }
 
 func (cmd *planCommand) Execute(_ []string) error {
 	if err := cmd.validate(); err != nil {
 		return err
 	}
-
-	ctx := context.Background()
 	c, err := newClient()
 	if err != nil {
 		return err
 	}
+	d, err := cmd.run(context.Background(), c, opts.Namespace, opts.OperatorNamespace)
+	if err != nil {
+		return err
+	}
 
+	var out string
+	if opts.Output == "json" {
+		out, err = renderPlanJSON(d)
+		if err != nil {
+			return err
+		}
+	} else {
+		out = renderPlanText(d)
+	}
+	if err := writeOutput(out); err != nil {
+		return err
+	}
+	switch {
+	case d.Deferred != "":
+		os.Exit(3) // scriptable: the operator would wait (output already written)
+	case d.Plan.Infeasible != "":
+		os.Exit(2) // scriptable: non-zero exit on an infeasible plan (output already written)
+	}
+	return nil
+}
+
+// inputError marks an error caused by the plan's inputs rather than by the cluster or the API server.
+type inputError struct{ error }
+
+// run computes the plan for a validated cmd. namespace is the WekaCluster's, operatorNamespace the one
+// holding the operator Deployment and the ssdproxy containers.
+func (cmd *planCommand) run(ctx context.Context, c client.Client, namespace, operatorNamespace string) (*planData, error) {
+	cmd.operatorNamespace = operatorNamespace
 	var (
 		cluster     weka.WekaCluster
 		own         []*weka.WekaContainer
 		displayName string
+		err         error
 	)
 	if cmd.NewCluster {
 		cluster, err = cmd.buildSyntheticCluster()
 		if err != nil {
-			return err
+			return nil, inputError{err}
 		}
 		displayName = newClusterDisplayName
 		// own stays nil — a synthetic cluster owns no containers; skip GetClusterContainersNoFieldIndex.
 	} else {
-		if getErr := c.Get(ctx, client.ObjectKey{Namespace: opts.Namespace, Name: cmd.Cluster}, &cluster); getErr != nil {
-			return fmt.Errorf("loading WekaCluster %s/%s: %w", opts.Namespace, cmd.Cluster, getErr)
+		if getErr := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cmd.Cluster}, &cluster); getErr != nil {
+			err = fmt.Errorf("loading WekaCluster %s/%s: %w", namespace, cmd.Cluster, getErr)
+			if apierrors.IsNotFound(getErr) {
+				err = inputError{err}
+			}
+			return nil, err
 		}
 		if cluster.Spec.Dynamic == nil {
 			// A nil dynamicTemplate is the daemonset mode; materialize it so the routing below and
@@ -121,36 +179,36 @@ func (cmd *planCommand) Execute(_ []string) error {
 			cluster.Spec.Dynamic = &weka.WekaClusterTemplate{}
 		}
 		if applyErr := cmd.applyOverrides(&cluster); applyErr != nil {
-			return applyErr
+			return nil, inputError{applyErr}
 		}
 		// The CLI uses a cache-less direct client with no field indexer, so it must NOT filter via the
 		// metadata.ownerReferences.uid field index (the apiserver rejects that field selector for CRDs).
 		own, err = discovery.GetClusterContainersNoFieldIndex(ctx, c, &cluster, "")
 		if err != nil {
-			return fmt.Errorf("listing cluster containers: %w", err)
+			return nil, fmt.Errorf("listing cluster containers: %w", err)
 		}
 		displayName = cmd.Cluster
 	}
 
-	cons, err := loadConstraints(ctx, c, opts.OperatorNamespace, &cmd.Constraints)
+	cons, err := loadConstraints(ctx, c, operatorNamespace, &cmd.Constraints)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Same per-role DPDK/CpuPolicy overrides planClusterCapacity feeds the planner, layered
 	// onto the CLI/config-derived cons rather than rebuilt from scratch.
 	cons = allocator.ApplyClusterSpecOverrides(cons, &cluster.Spec)
 
 	// The default arm names the modes this CLI cannot plan (drive sharing, explicit container counts,
-	// daemonset): routing them to executeClusterCapacity would fail on "parsing clusterCapacity: empty",
+	// daemonset): routing them to planClusterCapacity would fail on "parsing clusterCapacity: empty",
 	// which names the wrong field and reads like a malformed spec.
 	switch {
 	case cluster.Spec.Dynamic.UsesClusterCapacity():
-		return cmd.executeClusterCapacity(ctx, c, &cluster, own, cons, displayName)
+		return cmd.planClusterCapacity(ctx, c, &cluster, own, cons, displayName)
 	default:
-		return fmt.Errorf(
+		return nil, inputError{fmt.Errorf(
 			"cluster %q is not planned by this command: its dynamicTemplate is %s, and only clusterCapacity "+
 				"has a capacity planner to dry-run. Use `weka-capacity explore-nodes` to inspect node inventory instead",
-			displayName, describeSizingMode(cluster.Spec.Dynamic))
+			displayName, describeSizingMode(cluster.Spec.Dynamic))}
 	}
 }
 
@@ -169,12 +227,12 @@ func describeSizingMode(d *weka.WekaClusterTemplate) string {
 	}
 }
 
-// executeClusterCapacity is the clusterCapacity dry-run path: a whole-cluster TLC/QLC raw capacity target,
+// planClusterCapacity is the clusterCapacity dry-run path: a whole-cluster TLC/QLC raw capacity target,
 // FD-balanced shared-drive planning via inventory.Collect and capacityplanner.PlanCapacity.
-func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Client, cluster *weka.WekaCluster, own []*weka.WekaContainer, cons *capacityplanner.CapacityConstraints, displayName string) error {
+func (cmd *planCommand) planClusterCapacity(ctx context.Context, c client.Client, cluster *weka.WekaCluster, own []*weka.WekaContainer, cons *capacityplanner.CapacityConstraints, displayName string) (*planData, error) {
 	s, desired, err := inventory.ClusterCapacityTarget(&cluster.Spec)
 	if err != nil {
-		return fmt.Errorf("parsing clusterCapacity: %w", err)
+		return nil, inputError{fmt.Errorf("parsing clusterCapacity: %w", err)}
 	}
 	ratio := allocator.DriveTypesRatioOrDefault(cluster.Spec.Dynamic)
 	tlcRaw, qlcRaw := desired.TlcRawGiB, desired.QlcRawGiB
@@ -189,14 +247,15 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 	)
 	col := inventory.NewCollector(c)
 	deferred := inventory.UnscheduledDeferral(own)
-	if deferred != "" {
+	planned := deferred == ""
+	if !planned {
 		result.ExistingDrives = inventory.ExistingDrives(ctx, cluster, own, nil) // for the current capacity only
 	} else {
 		if col.ProxySkips, unknownProxies, err = cmd.proxySkips(ctx, c); err != nil {
-			return err
+			return nil, err
 		}
 		if result, err = col.Collect(ctx, cluster, own, cons); err != nil {
-			return err
+			return nil, err
 		}
 		plan = capacityplanner.PlanCapacity(desired, s, result.ExistingDrives, result.ExistingCompute, result.Inventory, result.ComputeNodes, cons)
 		if plan.Infeasible != "" {
@@ -218,14 +277,15 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 		curTlc += e.TlcGiB
 		curQlc += e.QlcGiB
 	}
-	ccreate, cgrow := computeGrowDiff(result.ExistingCompute, plan.ComputeLayout)
+	layout := appliedComputeLayout(plan.ComputeLayout, cluster.Spec.Dynamic.ComputeHugepages)
+	ccreate, cgrow := computeGrowDiff(result.ExistingCompute, layout)
 	dgrow := driveGrowDiff(result.ExistingDrives, plan.Grow)
 	summary := planSummary(&plan, &result, desired)
 	if deferred != "" && len(plan.Create)+len(plan.Grow)+len(ccreate)+len(cgrow) == 0 {
 		summary = "DEFERRED — the operator creates or grows nothing until the deferral clears."
 	}
 
-	d := planData{
+	return &planData{
 		Cluster:         displayName,
 		ClusterCapacity: cluster.Spec.Dynamic.ClusterCapacity,
 		Ratio:           ratioString(ratio),
@@ -244,27 +304,96 @@ func (cmd *planCommand) executeClusterCapacity(ctx context.Context, c client.Cli
 		Summary:         summary,
 		Deferred:        deferred,
 		ProxySkips:      col.ProxySkips,
-	}
+		Nodes:           nodeChanges(&result, &plan, layout, planned),
+	}, nil
+}
 
-	var out string
-	if opts.Output == "json" {
-		out, err = renderPlanJSON(&d)
-		if err != nil {
-			return err
+// nodeChanges is a per-node view of the planner's inputs (this cluster's existing containers) and its
+// result (grows, creates, compute layout). Nodes are sorted by failure domain, then name.
+// layout is the plan's compute layout with the hugepages the controller applies. Empty when nothing was
+// planned (an unscheduled drive container defers planning before any inventory is read).
+func nodeChanges(result *inventory.Result, plan *capacityplanner.CapacityPlan, layout []capacityplanner.ComputeContainerSpec, planned bool) []nodeChange {
+	if !planned {
+		return []nodeChange{}
+	}
+	fdOf := make(map[string]string, len(result.Inventory))
+	for i := range result.Inventory {
+		fdOf[result.Inventory[i].NodeName] = result.Inventory[i].FDValue
+	}
+	byNode := map[string]*nodeChange{}
+	at := func(node, fd string) *nodeChange {
+		n := byNode[node]
+		if n == nil {
+			n = &nodeChange{Node: node, FDValue: cmp.Or(result.FDByNode[node], fdOf[node])}
+			byNode[node] = n
 		}
-	} else {
-		out = renderPlanText(&d)
+		if n.FDValue == "" {
+			n.FDValue = fd
+		}
+		return n
 	}
-	if err := writeOutput(out); err != nil {
-		return err
+	drive := func(n *nodeChange) *driveChange {
+		if n.Drive == nil {
+			n.Drive = &driveChange{}
+		}
+		return n.Drive
 	}
-	switch {
-	case deferred != "":
-		os.Exit(3) // scriptable: the operator would wait (output already written)
-	case plan.Infeasible != "":
-		os.Exit(2) // scriptable: non-zero exit on an infeasible plan (output already written)
+	existing := map[string]capacityplanner.ExistingContainer{}
+	for _, e := range result.ExistingDrives {
+		if e.Node == "" {
+			continue // not scheduled yet: no node to show it on
+		}
+		existing[e.Name] = e
+		d := drive(at(e.Node, e.FDValue))
+		d.FromTlcGiB += e.TlcGiB
+		d.FromQlcGiB += e.QlcGiB
+		d.FromCores += e.NumCores
+		d.ToTlcGiB += e.TlcGiB
+		d.ToQlcGiB += e.QlcGiB
+		d.ToCores += e.NumCores
 	}
-	return nil
+	for _, g := range plan.Grow {
+		if e, ok := existing[g.Name]; ok {
+			d := drive(byNode[e.Node])
+			d.ToTlcGiB += g.NewTlcGiB - e.TlcGiB
+			d.ToQlcGiB += g.NewQlcGiB - e.QlcGiB
+			d.ToCores += g.NewCores - e.NumCores
+		}
+	}
+	for _, c := range plan.Create {
+		d := drive(at(c.Node, c.FDValue))
+		d.ToTlcGiB += c.TlcGiB
+		d.ToQlcGiB += c.QlcGiB
+		d.ToCores += c.NumCores
+	}
+	target := map[string]capacityplanner.ComputeContainerSpec{}
+	for _, s := range layout {
+		target[s.Node] = s
+	}
+	for _, e := range result.ExistingCompute {
+		if e.Node == "" {
+			continue
+		}
+		row := computeRow{Name: e.Name, Node: e.Node, FromCores: e.NumCores, ToCores: e.NumCores, FromHugepagesMiB: e.HugepagesMiB, HugepagesMiB: e.HugepagesMiB}
+		if t, ok := target[e.Node]; ok {
+			if cores, hp, grows := computeGrowth(e, t); grows {
+				row.ToCores, row.HugepagesMiB, row.Deferred = cores, hp, true
+			}
+		}
+		at(e.Node, "").Compute = &row
+		delete(target, e.Node)
+	}
+	for node, t := range target {
+		at(node, "").Compute = &computeRow{Node: node, ToCores: t.NumCores, HugepagesMiB: t.HugepagesMiB}
+	}
+	out := make([]nodeChange, 0, len(byNode))
+	for _, n := range byNode {
+		out = append(out, *n)
+	}
+	slices.SortFunc(out, func(a, b nodeChange) int {
+		return cmp.Or(strings.Compare(a.FDValue, b.FDValue), strings.Compare(a.Node, b.Node))
+	})
+	return out
 }
 
 // validate enforces exactly-one-of --cluster/--new-cluster plus --new-cluster's required inputs.
@@ -274,6 +403,12 @@ func (cmd *planCommand) validate() error {
 		return fmt.Errorf("exactly one of --cluster or --new-cluster must be set")
 	case cmd.Cluster != "" && cmd.NewCluster:
 		return fmt.Errorf("--cluster and --new-cluster are mutually exclusive; set exactly one")
+	}
+	if v := cmd.SsdProxyVersion; v != "" && v != "v1" && v != "v2" {
+		return fmt.Errorf("invalid value %q for --ssdproxy-version: allowed values are v1 or v2", v)
+	}
+	if err := validateFromOperator(&cmd.Constraints); err != nil {
+		return err
 	}
 	if cmd.NewCluster {
 		if cmd.ClusterCapacity == "" {
@@ -397,8 +532,8 @@ func computeGrowDiff(existing []capacityplanner.ExistingComputeContainer, layout
 		if !ok {
 			continue // not in the layout (unpinned/unknown node) — left untouched, like the controller
 		}
-		if t.NumCores > e.NumCores {
-			grow = append(grow, computeRow{Name: e.Name, Node: e.Node, FromCores: e.NumCores, ToCores: t.NumCores, FromHugepagesMiB: e.HugepagesMiB, HugepagesMiB: t.HugepagesMiB, Deferred: true})
+		if cores, hp, grows := computeGrowth(e, t); grows {
+			grow = append(grow, computeRow{Name: e.Name, Node: e.Node, FromCores: e.NumCores, ToCores: cores, FromHugepagesMiB: e.HugepagesMiB, HugepagesMiB: hp, Deferred: true})
 		}
 	}
 	// create: layout entries with no existing container on that node yet (identified by Node, not name).
@@ -408,6 +543,29 @@ func computeGrowDiff(existing []capacityplanner.ExistingComputeContainer, layout
 		}
 	}
 	return create, grow
+}
+
+// appliedComputeLayout is the compute layout with the hugepages the controller applies: like
+// ComputeHugepagesFromPlan, an explicit computeHugepages replaces the planned figure.
+func appliedComputeLayout(layout []capacityplanner.ComputeContainerSpec, computeHugepagesMiB int) []capacityplanner.ComputeContainerSpec {
+	out := slices.Clone(layout)
+	if computeHugepagesMiB > 0 {
+		for i := range out {
+			out[i].HugepagesMiB = computeHugepagesMiB
+		}
+	}
+	return out
+}
+
+// computeGrowth is what applyPlannerComputeGrowth applies to an existing compute container from its layout
+// entry: nothing when the entry has fewer cores; otherwise the entry's cores and the higher of the two
+// hugepages figures, each ratcheting on its own. t carries the applied hugepages (appliedComputeLayout).
+func computeGrowth(e capacityplanner.ExistingComputeContainer, t capacityplanner.ComputeContainerSpec) (cores, hugepagesMiB int, grows bool) {
+	if t.NumCores < e.NumCores {
+		return e.NumCores, e.HugepagesMiB, false
+	}
+	hugepagesMiB = max(t.HugepagesMiB, e.HugepagesMiB)
+	return t.NumCores, hugepagesMiB, t.NumCores > e.NumCores || hugepagesMiB > e.HugepagesMiB
 }
 
 // driveGrowDiff joins each planned in-place drive grow (by name) to its existing container's current
@@ -515,7 +673,7 @@ func ratioString(r *weka.DriveTypesRatio) string {
 // can fetch.
 func (cmd *planCommand) proxySkips(ctx context.Context, c client.Client) (skips map[string]string, unknown []string, err error) {
 	var proxies weka.WekaContainerList
-	if err = c.List(ctx, &proxies, client.InNamespace(opts.OperatorNamespace),
+	if err = c.List(ctx, &proxies, client.InNamespace(cmd.operatorNamespace),
 		client.MatchingLabels{domain.WekaLabelMode: weka.WekaContainerModeSSDProxy}); err != nil {
 		return nil, nil, fmt.Errorf("listing ssdproxy containers: %w", err)
 	}

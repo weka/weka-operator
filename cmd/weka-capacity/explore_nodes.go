@@ -4,6 +4,7 @@ import (
 	"context"
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/capacityplanner/inventory"
 )
@@ -17,25 +18,11 @@ type exploreNodesCommand struct {
 }
 
 func (cmd *exploreNodesCommand) Execute(_ []string) error {
-	ctx := context.Background()
 	c, err := newClient()
 	if err != nil {
 		return err
 	}
-	cons, err := loadConstraints(ctx, c, opts.OperatorNamespace, &cmd.Constraints)
-	if err != nil {
-		return err
-	}
-	selector, err := parseSelector(cmd.Selector)
-	if err != nil {
-		return err
-	}
-	var fd *weka.FailureDomain
-	if cmd.FDLabel != "" {
-		lbl := cmd.FDLabel
-		fd = &weka.FailureDomain{Label: &lbl}
-	}
-	nodes, err := inventory.NewCollector(c).ExploreNodes(ctx, selector, fd, cons)
+	nodes, err := cmd.run(context.Background(), c, opts.OperatorNamespace)
 	if err != nil {
 		return err
 	}
@@ -47,4 +34,21 @@ func (cmd *exploreNodesCommand) Execute(_ []string) error {
 		return writeOutput(s)
 	}
 	return writeOutput(renderNodesTable(nodes, cmd.Detail))
+}
+
+func (cmd *exploreNodesCommand) run(ctx context.Context, c client.Client, operatorNamespace string) ([]inventory.NodeDetail, error) {
+	cons, err := loadConstraints(ctx, c, operatorNamespace, &cmd.Constraints)
+	if err != nil {
+		return nil, err
+	}
+	selector, err := parseSelector(cmd.Selector)
+	if err != nil {
+		return nil, inputError{err}
+	}
+	var fd *weka.FailureDomain
+	if cmd.FDLabel != "" {
+		lbl := cmd.FDLabel
+		fd = &weka.FailureDomain{Label: &lbl}
+	}
+	return inventory.NewCollector(c).ExploreNodes(ctx, selector, fd, cons)
 }

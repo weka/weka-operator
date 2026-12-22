@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>weka-capacity planner</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f7f9; --panel: #fff; --line: #e3e6eb; --muted: #667085; --accent: #3b5bdb;
+  --ok: #237032; --bad: #c92a2a; --warn: #b35c00; --ex: #868e96; --grow: #4c6ef5; --new: #12b886; }
+@media (prefers-color-scheme: dark) { :root { --bg: #14161b; --panel: #1c1f26; --line: #2d323c; --muted: #98a2b3;
+  --accent: #748ffc; --ok: #51cf66; --bad: #ff6b6b; --warn: #ffa94d; --ex: #6c757d; --grow: #748ffc; --new: #38d9a9; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); }
+header { display: flex; align-items: center; gap: 20px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 14px; margin: 18px 0 6px; }
+nav button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: inherit; padding: 6px 10px; cursor: pointer; }
+nav button[aria-selected=true] { color: inherit; border-bottom-color: var(--accent); }
+main { display: grid; grid-template-columns: minmax(280px, 340px) 1fr; gap: 20px; align-items: start; padding: 20px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+#view-nodes { grid-column: 1 / -1; }
+fieldset { border: 0; margin: 0 0 10px; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+legend, summary { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; cursor: pointer; }
+label { display: block; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.wide, fieldset > div[id] { grid-column: 1 / -1; }
+input, select, button { font: inherit; }
+input:not([type=radio], [type=checkbox]), select { display: block; width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; }
+input:invalid { border-color: var(--bad); }
+.btn { padding: 7px 14px; margin: 12px 8px 0 0; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--panel); cursor: pointer; }
+.btn + .btn { background: none; color: var(--accent); }
+.badge { padding: 3px 10px; border-radius: 99px; font-weight: 700; font-size: 12px; color: var(--panel); background: var(--ok); }
+.INFEASIBLE { background: var(--bad); } .DEFERRED { background: var(--warn); }
+.box { border-left: 4px solid var(--warn); padding: 6px 12px; margin: 12px 0; background: var(--bg); }
+.box.bad { border-color: var(--bad); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td:last-child { white-space: normal; }
+th { color: var(--muted); font-weight: 500; }
+.bar { display: flex; height: 10px; min-width: 120px; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+.ex { background: var(--ex); } .grow { background: var(--grow); } .new { background: var(--new); }
+i { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 10px; }
+.muted, small { color: var(--muted); }
+th[colspan] { text-align: center; border-bottom: 2px solid var(--muted); color: inherit; font-weight: 600; }
+.g { border-left: 2px solid var(--muted); } .cg { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+@media (prefers-color-scheme: dark) { .cg { background: color-mix(in srgb, var(--accent) 14%, transparent); } }
+details { margin-top: 12px; }
+.chip { display: inline-block; padding: 1px 8px; margin: 2px 0; border: 1px solid var(--line); border-radius: 99px; font-size: 12px; white-space: nowrap; }
+.chip b { color: var(--bad); }
+pre { background: var(--bg); padding: 10px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>weka-capacity planner</h1>
+  <nav><button id="tab-plan" aria-selected="true">Plan</button><button id="tab-nodes">Nodes</button></nav>
+  <span class="muted">read-only dry run</span>
+</header>
+<main>
+<form id="form" class="panel" autocomplete="off">
+  <fieldset>
+    <legend>Cluster</legend>
+    <label class="wide"><input type="radio" name="mode" value="existing" checked> Existing WekaCluster</label>
+    <label class="wide"><input type="radio" name="mode" value="new"> New cluster</label>
+    <label class="wide">Namespace <input id="namespace" placeholder="server default"></label>
+    <div id="existing">
+      <label>WekaCluster <select id="cluster"></select></label>
+      <small>Empty fields keep this cluster's live spec, shown as placeholders.</small>
+    </div>
+    <div id="new" hidden>
+      <label>Node selector (empty = all nodes) <input name="nodeSelector" data-flag="--node-selector" placeholder="k=v,k=v"></label>
+      <label>Failure-domain label (empty = one per host) <input name="fdLabel" data-flag="--fd-label"></label>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>Capacity</legend>
+    <label>clusterCapacity <input name="clusterCapacity" data-flag="--cluster-capacity" placeholder="e.g. 60TiB"></label>
+    <label>TLC:QLC <input name="driveTypesRatio" data-flag="--drive-types-ratio" placeholder="e.g. 1:4" pattern="\d+:\d+"></label>
+    <label>Stripe width <input name="stripeWidth" data-flag="--stripe-width" type="number" min="0"></label>
+    <label>Redundancy <input name="redundancy" data-flag="--redundancy" type="number" min="0"></label>
+    <label>Hot spare <input name="hotSpare" data-flag="--hot-spare" type="number" min="0"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Containers</legend>
+    <label>Drive containers <input name="driveContainers" data-flag="--drive-containers" type="number" min="0"></label>
+    <label>Drive cores <input name="driveCores" data-flag="--drive-cores" type="number" min="0"></label>
+    <label>Compute containers <input name="computeContainers" data-flag="--compute-containers" type="number" min="0"></label>
+    <label>Compute cores <input name="computeCores" data-flag="--compute-cores" type="number" min="0"></label>
+    <label class="wide">ssdproxy version the image needs
+      <select name="ssdProxyVersion" data-flag="--ssdproxy-version"><option value="">not checked</option><option>v1</option><option>v2</option></select></label>
+  </fieldset>
+  <details>
+    <summary>Advanced: constraint overrides</summary>
+    <label><input type="checkbox" id="fromOperator" checked> Base on the deployed operator's env</label>
+    <fieldset id="constraints">
+      <label>tlc-per-core-gib <input name="tlcPerCoreGiB" data-flag="--tlc-per-core-gib" type="number" min="1"></label>
+      <label>qlc-per-core-gib <input name="qlcPerCoreGiB" data-flag="--qlc-per-core-gib" type="number" min="1"></label>
+      <label>max-cores-per-container <input name="maxCoresPerContainer" data-flag="--max-cores-per-container" type="number" min="0" title="0 = no limit"></label>
+      <label>imbalance-factor <input name="imbalanceFactor" data-flag="--imbalance-factor" type="number" step="any"></label>
+      <label>deadband-fraction <input name="deadbandFraction" data-flag="--deadband-fraction" type="number" step="any"></label>
+      <label>min-growth-fraction <input name="minGrowthFraction" data-flag="--min-growth-fraction" type="number" step="any"></label>
+      <label>max-overprovision-fraction <input name="maxOverprovision" data-flag="--max-overprovision-fraction" type="number" step="any"></label>
+      <label>hugepages-tlc-ratio <input name="hugepagesTlcRatio" data-flag="--hugepages-tlc-ratio" type="number" min="0"></label>
+      <label>hugepages-qlc-ratio <input name="hugepagesQlcRatio" data-flag="--hugepages-qlc-ratio" type="number" min="0"></label>
+      <label>compute-to-tlc-drive-core-ratio <input name="computeToTlcDriveCoreRatio" data-flag="--compute-to-tlc-drive-core-ratio" type="number" step="any"></label>
+      <label>compute-to-qlc-drive-core-ratio <input name="computeToQlcDriveCoreRatio" data-flag="--compute-to-qlc-drive-core-ratio" type="number" step="any"></label>
+      <label>full-drives-compute-to-drive-core-ratio <input name="fullDrivesComputeToDriveCoreRatio" data-flag="--full-drives-compute-to-drive-core-ratio" type="number" step="any"></label>
+      <label>enable-dynamic-drive-scaling <select name="enableDynamicScaling" data-flag="--enable-dynamic-drive-scaling"><option value="">operator default</option><option>true</option><option>false</option></select></label>
+      <label>allow-single-parity <select name="allowSingleParity" data-flag="--allow-single-parity"><option value="">operator default</option><option>true</option><option>false</option></select></label>
+    </fieldset>
+  </details>
+  <button class="btn">Plan</button><button type="button" class="btn" id="copy">Copy as CLI</button>
+  <pre id="cli" hidden></pre>
+</form>
+<section id="result" class="panel"><p class="muted">Choose a cluster and press Plan.</p></section>
+<section id="view-nodes" class="panel" hidden>
+  <form id="nodesForm">
+    <fieldset>
+      <label>Node selector <input name="selector" value="weka.io/supports-backends=true"></label>
+      <label>Failure-domain label <input name="fdLabel"></label>
+      <div><button class="btn">Load nodes</button></div>
+    </fieldset>
+  </form>
+  <div id="nodes"></div>
+</section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), form = $("form");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const gib = n => !n ? "0" : n >= 1024 ? (n / 1024).toFixed(1) + " TiB" : n + " GiB";
+const mib = n => n < 1024 ? n + " MiB" : +(n / 1024).toFixed(1) + " GiB";
+const count = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
+const arrow = (a, b, f = String) => a === b ? f(b) : `${f(a)} → ${f(b)}`;
+const ul = items => `<ul>${items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`;
+const list = (title, items, cls = "") => items && items.length ? `<div class="box ${cls}"><b>${esc(title)}</b>${ul(items)}</div>` : "";
+let clusters = [], server = {}, loading, loads = 0;
+// Waits for the latest cluster load, also one started by a namespace change during the wait.
+async function loaded() { let l; do { l = loading; await l; } while (l !== loading); }
+
+async function api(path, body) {
+  const r = await fetch(path, body && {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const text = await r.text();
+  if (!r.ok) throw new Error(text.trim() || r.statusText);
+  return JSON.parse(text);
+}
+
+// Plan and Copy as CLI wait for the latest load; a reply for a namespace changed since is dropped.
+function loadClusters() {
+  const ns = $("namespace").value.trim(), load = ++loads;
+  $("cluster").innerHTML = "<option value=''>loading…</option>";
+  return loading = api("/api/clusters" + (ns ? "?namespace=" + encodeURIComponent(ns) : "")).then(r => {
+    if (load !== loads) return;
+    server = r;
+    clusters = r.clusters;
+    $("cluster").innerHTML = clusters.map(c => `<option>${esc(c.name)}</option>`).join("") || "<option value=''>no WekaClusters in this namespace</option>";
+  }, e => {
+    if (load === loads) $("cluster").innerHTML = `<option value="">${esc(e.message)}</option>`;
+  }).then(() => load === loads && showPlaceholders());
+}
+
+// Existing mode shows the cluster's live spec as placeholders; empty fields are not sent and keep it.
+function showPlaceholders() {
+  const c = !$("existing").hidden && clusters.find(x => x.name === $("cluster").value) || {};
+  const live = {...c, redundancy: c.redundancyLevel, driveTypesRatio: c.driveTypesRatio && c.driveTypesRatio.tlc + ":" + c.driveTypesRatio.qlc};
+  for (const el of form.querySelectorAll("fieldset:not(#constraints) input[type=number], [name=clusterCapacity], [name=driveTypesRatio]")) {
+    el.dataset.hint ??= el.placeholder;
+    el.placeholder = live[el.name] ?? el.dataset.hint;
+  }
+}
+
+// One pass over the form builds the /api/plan body and the equivalent CLI command.
+function build() {
+  const q = v => /^[\w.:\/=,-]+$/.test(v) ? v : "'" + String(v).replace(/'/g, "'\\''") + "'";
+  const ns = $("namespace").value.trim(), isNew = !$("new").hidden;
+  const req = isNew ? {newCluster: true} : {cluster: $("cluster").value}, cons = {}, off = [];
+  const opt = (flag, v) => v ? [flag, q(v)] : [];
+  const cli = ["weka-capacity", ...opt("--kubeconfig", server.kubeconfig), "plan", ...opt("-n", ns || server.namespace), ...opt("--operator-namespace", server.operatorNamespace),
+    ...(isNew ? ["--new-cluster"] : ["--cluster", q(req.cluster)])];
+  if (ns) req.namespace = ns;
+  if (!$("fromOperator").checked) { cons.fromOperator = "false"; cli.push("--from-operator=false"); }
+  for (const el of form.querySelectorAll("[data-flag]")) {
+    if (el.value === "" || el.closest("[hidden]")) continue;
+    const v = el.type === "number" ? el.valueAsNumber : el.tagName === "SELECT" && /^(true|false)$/.test(el.value) ? el.value === "true" : el.value;
+    (el.closest("#constraints") ? cons : req)[el.name] = v;
+    if (v === false) off.push(el.dataset.flag);
+    else cli.push(el.dataset.flag, ...(v === true ? [] : [q(v)]));
+  }
+  if (Object.keys(cons).length) req.constraints = cons;
+  return {req, cli: cli.join(" ") + (off.length ? "  # set off in the UI, which the CLI cannot express: " + off.join(" ") : "")};
+}
+
+// A drive pool's bar: existing capacity, then what the plan adds, as grown (existing container) or new.
+// existed: the container is there before the plan, so capacity added to it is grown, even in a pool it lacked.
+function bar(from, to, max, existed) {
+  const add = Math.max(to - from, 0), w = v => (100 * v / max).toFixed(1) + "%", kind = existed ? "grow" : "new";
+  return `<div class="bar"><span class="ex" style="width:${w(from)}"></span><span class="${kind}" style="width:${w(add)}"></span></div>
+    <small>${[from && gib(from), add && `+${gib(add)} ${existed ? "grown" : "new"}`].filter(Boolean).join(" ") || "0"}</small>`;
+}
+
+// A used/free bar for the Nodes page, with "free / total" under it; "—" for a resource the node lacks.
+function usage(free, total, f = gib) {
+  if (!total) return "—";
+  return `<div class="bar"><span class="ex" style="width:${total ? (100 * (total - free) / total).toFixed(1) : 0}%"></span></div><small>${f(free)} / ${f(total)}</small>`;
+}
+
+function renderPlan(p) {
+  const status = p.deferred ? "DEFERRED" : p.feasible ? "FEASIBLE" : "INFEASIBLE", d = p.desired, pr = d.protection, inf = p.infeasibility;
+  const pools = [["TLC", p.current.tlcGiB, d.tlcRawGiB], ["QLC", p.current.qlcGiB, d.qlcRawGiB]].map((x, i) => [...x, i]).filter(x => x[1] || x[2]);
+  let h = `<p><span class="badge ${status}">${status}</span> <b>${esc(p.cluster)}</b></p><p>${esc(p.summary)}</p>
+    <table><tr><th>clusterCapacity</th><th>TLC:QLC</th><th>Protection</th>${pools.map(x => `<th>${x[0]} current → desired</th>`).join("")}<th>Min chunk</th></tr>
+    <tr><td>${esc(d.clusterCapacity || "-")}</td><td>${esc(d.driveTypesRatio)}</td><td>${pr.stripeWidth}+${pr.redundancyLevel}+${pr.hotSpare}</td>
+    ${pools.map(x => `<td>${gib(x[1])} → ${gib(x[2])}</td>`).join("")}<td>${gib(d.minChunkGiB)}</td></tr></table>`;
+  if (p.deferred) h += `<div class="box"><b>Deferred:</b> ${esc(p.deferred)}${p.nodes?.length ? "<br><small>The plan below is the one placed once that is done.</small>" : ""}</div>`;
+  if (inf) {
+    h += `<div class="box bad"><b>${esc(inf.reason)}</b><br><small>pool: ${esc(inf.pool || "-")} · binding: ${esc(inf.binding || "-")}${inf.shortfallGiB ? " · shortfall: " + gib(inf.shortfallGiB) : ""}</small>
+      ${inf.fixes && inf.fixes.length ? "<br><b>Fixes</b>" + ul(inf.fixes) : ""}</div>`;
+    if (inf.rejectedNodes && inf.rejectedNodes.length) {
+      h += `<h2>Rejected nodes</h2><table><tr><th>Node</th><th>Binding</th><th>Free</th><th>Needed</th></tr>
+        ${inf.rejectedNodes.map(n => `<tr><td>${esc(n.node)}</td><td>${esc(n.binding)}</td><td>${gib(n.freeGiB)}</td><td>${gib(n.neededGiB)}</td></tr>`).join("")}</table>`;
+    }
+  }
+  if (p.nodes?.length) {
+    const max = pools.map(([, , , i]) => Math.max(1, ...p.nodes.map(n => n.drive ? Math.max(...(i ? [n.drive.fromQlcGiB, n.drive.toQlcGiB] : [n.drive.fromTlcGiB, n.drive.toTlcGiB])) : 0)));
+    h += `<h2>Per node${inf ? " — partial placement, diagnostic only, NOT applied" : ""}</h2>
+      <small><i class="ex"></i>existing<i class="grow"></i>grown<i class="new"></i>new<br>Data cores = Weka <code>numCores</code>; each container also runs a management core.</small>
+      <table><tr><th rowspan="2">Failure domain</th><th rowspan="2">Node</th><th class="g" colspan="${pools.length + 1}">Drive container</th><th class="g cg" colspan="2">Compute container</th></tr>
+      <tr>${pools.map((x, k) => `<th${k ? "" : ' class="g"'}>${x[0]}</th>`).join("")}<th title="Weka numCores, without the management core">Data cores</th><th class="g cg" title="Weka numCores, without the management core">Data cores</th><th class="cg">Hugepages</th></tr>
+      ${p.nodes.map(({node, fdValue, drive: d, compute: c}) => `<tr><td>${esc(fdValue || "-")}</td><td>${esc(node || "(no node yet)")}</td>
+        ${pools.map(([, , , i], k) => `<td${k ? "" : ' class="g"'}>${!d ? "—" : bar(...(i ? [d.fromQlcGiB, d.toQlcGiB] : [d.fromTlcGiB, d.toTlcGiB]), max[k], d.fromTlcGiB + d.fromQlcGiB > 0)}</td>`).join("")}
+        <td>${d ? arrow(d.fromCores, d.toCores) : "—"}</td>
+        <td class="g cg">${c ? arrow(c.fromCores, c.toCores) + (c.deferred ? " <small>on next pod restart</small>" : "") : "—"}</td>
+        <td class="cg">${c ? arrow(c.fromHugepagesMiB, c.hugepagesMiB, mib) : "—"}</td></tr>`).join("")}</table>`;
+  }
+  h += list("No new drive capacity on", Object.entries(p.noNewDriveCapacity || {}).map(([n, why]) => n + ": " + why)) +
+    list("Warnings", p.warnings) + list("Over-provision", p.overProvisions) + list("Shrink events", p.shrinkEvents) +
+    `<details><summary>Raw JSON (same as --output json plan)</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>`;
+  $("result").innerHTML = h;
+}
+
+form.onsubmit = async ev => {
+  ev.preventDefault();
+  $("result").innerHTML = "<p class=muted>Planning…</p>";
+  try {
+    await loaded();
+    renderPlan(await api("/api/plan", build().req));
+  } catch (e) {
+    $("result").innerHTML = `<div class="box bad"><b>Error</b><pre>${esc(e.message)}</pre></div>`;
+  }
+};
+
+$("copy").onclick = async () => {
+  await loaded();
+  if (!form.reportValidity()) return;
+  const {cli} = build();
+  $("cli").hidden = false;
+  $("cli").textContent = cli;
+  navigator.clipboard?.writeText(cli).catch(() => {});
+};
+
+form.onchange = ev => {
+  if (ev.target.name === "mode") {
+    $("existing").hidden = form.mode.value !== "existing";
+    $("new").hidden = !$("existing").hidden;
+  }
+  if (ev.target.id === "namespace") loadClusters();
+  else showPlaceholders();
+};
+
+$("nodesForm").onsubmit = async ev => {
+  ev.preventDefault();
+  const qs = new URLSearchParams(new FormData(ev.target));
+  if (!$("fromOperator").checked) qs.set("fromOperator", "false");
+  $("nodes").innerHTML = "<p class=muted>Loading…</p>";
+  try {
+    const nodes = (await api("/api/nodes?" + qs)).sort((a, b) => a.FDValue.localeCompare(b.FDValue) || a.Node.localeCompare(b.Node));
+    const grouped = nodes.some(n => n.FDValue !== n.Node);
+    $("nodes").innerHTML = `<small class=muted>Bars show what is used; numbers are free / total. Data cores = Weka <code>numCores</code>; CPUs = what the pod requests, the management core included.</small><table><tr><th>Node</th><th>Status</th><th>TLC</th><th>QLC</th><th>CPUs</th><th>Hugepages</th><th>Memory</th><th>Containers</th></tr>
+      ${nodes.map((n, i) => (grouped && n.FDValue !== nodes[i - 1]?.FDValue ? `<tr><th colspan="8" style="text-align:left">Failure domain ${esc(n.FDValue || "-")}</th></tr>` : "") + `<tr>
+        <td>${esc(n.Node)}<br><small>${esc(n.Mode)}${n.Mode === "full" ? ` · ${n.FreeFullDriveCount} / ${n.PhysFullDriveCount} drives free` : ""}</small></td>
+        <td><span class="badge ${n.IneligibleReason ? "INFEASIBLE" : ""}">${esc(n.IneligibleReason || "ok")}</span></td>
+        <td>${usage(n.FreeTlcGiB + n.FreeFullTlcGiB, n.PhysTlcGiB + n.PhysFullTlcGiB)}</td><td>${usage(n.FreeQlcGiB, n.PhysQlcGiB)}</td>
+        <td>${usage(n.FreeCores, n.AllocatableCores, String)}</td><td>${usage(n.FreeHugepagesMiB, n.AllocatableHugepagesMiB, mib)}</td>
+        <td>${usage(n.FreeMemoryMiB, n.AllocatableMemoryMiB, mib)}</td>
+        <td>${(n.Consumers || []).map(c => `<span class="chip">${esc(`${c.Cluster ? c.Cluster + " · " : ""}${c.Role} · ${c.NumCores ? count(c.NumCores, "data core") + " · " : ""}${count(c.Cores, "CPU")}`)}${c.MarkedForDeletion ? " <b>deleting</b>" : ""}</span>`).join(" ") || "—"}</td></tr>`).join("")}</table>`;
+  } catch (e) {
+    $("nodes").innerHTML = `<div class="box bad"><pre>${esc(e.message)}</pre></div>`;
+  }
+};
+
+for (const t of ["plan", "nodes"]) {
+  $("tab-" + t).onclick = () => {
+    const nodes = t === "nodes";
+    $("tab-plan").setAttribute("aria-selected", !nodes);
+    $("tab-nodes").setAttribute("aria-selected", nodes);
+    form.hidden = $("result").hidden = nodes;
+    $("view-nodes").hidden = !nodes;
+    if (nodes && !$("nodes").innerHTML) $("nodesForm").requestSubmit();
+  };
+}
+
+loadClusters();
+</script>
+</body>
+</html>

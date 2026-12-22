@@ -29,6 +29,7 @@ Device allocation then populates `Status.Allocations.VirtualDrives`.
 | `internal/controllers/allocator/container_allocator.go` | `allocateSharedDrivesByCapacityWithTypes`, `buildDriveCapacityMap` |
 | `internal/controllers/wekacontainer/funcs_getters.go`, `funcs_drives.go` | `NeedsDrivesToAllocate`, `checkDriveResourceFeasibility`, `deferIfFullDrivesShortfall` |
 | `cmd/weka-capacity/` | Inventory exploration and dry-run planning CLI |
+| `cmd/weka-capacity/serve.go`, `serve.html` | `weka-capacity serve`: read-only web UI and `/api/*` over `plan`/`explore-nodes` |
 
 ## Details
 

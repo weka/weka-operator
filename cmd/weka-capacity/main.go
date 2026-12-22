@@ -3,10 +3,11 @@
 // pure planner (internal/capacityplanner) — so operators can preview, offline, what drive/compute
 // containers a clusterCapacity change would create or grow, on which nodes, and whether it is feasible.
 //
-// Two subcommands:
+// Subcommands:
 //   - explore-nodes : per-node capacity / resource headroom and the WekaContainers consuming each node.
 //   - plan          : dry-run the planner for a WekaCluster (live spec + flag overrides) and show the
 //     create/grow/compute sets, feasibility, and fix tips.
+//   - serve         : a read-only web UI over plan and explore-nodes.
 //
 // It ships in the operator image and runs either locally (KUBECONFIG) or in-cluster (kubectl exec).
 package main
@@ -34,6 +35,7 @@ type options struct {
 
 	ExploreNodes exploreNodesCommand `command:"explore-nodes" description:"Show per-node capacity/resource headroom and consumers"`
 	Plan         planCommand         `command:"plan" description:"Dry-run the capacity planner for a cluster (create/grow/compute/feasibility)"`
+	Serve        serveCommand        `command:"serve" description:"Serve a read-only web UI for plan and explore-nodes"`
 }
 
 var opts options
@@ -55,17 +57,11 @@ func main() {
 // newClient builds a controller-runtime client from --kubeconfig (or in-cluster) with the operator scheme
 // (client-go core types + weka v1alpha1), matching what the operator registers so plans never diverge.
 func newClient() (client.Client, error) {
-	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+	scheme, err := newScheme()
+	if err != nil {
 		return nil, err
 	}
-	if err := weka.AddToScheme(scheme); err != nil {
-		return nil, err
-	}
-	var (
-		cfg *rest.Config
-		err error
-	)
+	var cfg *rest.Config
 	if opts.Kubeconfig == "" {
 		cfg, err = rest.InClusterConfig()
 	} else {
@@ -75,6 +71,14 @@ func newClient() (client.Client, error) {
 		return nil, fmt.Errorf("building kube config: %w", err)
 	}
 	return client.New(cfg, client.Options{Scheme: scheme})
+}
+
+func newScheme() (*runtime.Scheme, error) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	return scheme, weka.AddToScheme(scheme)
 }
 
 // writeOutput writes s to --out (if set) or stdout.
