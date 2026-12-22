@@ -540,7 +540,7 @@ func LoadCapacityEnv() {
 	Config.DriveSharing.MinGrowthFraction = getFloatEnvOrDefault("MIN_GROWTH_FRACTION", 0.2)
 	Config.DriveSharing.MaxOverProvisionFraction = getFloatEnvOrDefault("MAX_OVER_PROVISION_FRACTION", 0.2)
 	Config.DriveSharing.SsdProxyHugepagesOffsetMiB = getIntEnvOrDefault("SSD_PROXY_HUGEPAGES_OFFSET_MIB", 200)
-	Config.DriveSharing.SsdProxyImageOverride = getEnvOrDefault("SSD_PROXY_IMAGE_OVERRIDE", "")
+	Config.DriveSharing.SsdProxyImageOverride = imageEnvOrDefault("SSD_PROXY_IMAGE_OVERRIDE", "")
 	Config.DriveSharing.HugepagesTlcRatio = getIntEnvOrDefault("HUGEPAGES_TLC_RATIO", 1000)
 	Config.DriveSharing.HugepagesQlcRatio = getIntEnvOrDefault("HUGEPAGES_QLC_RATIO", 6000)
 	Config.DriveSharing.SmallBigDiskSizesMaxProportionFactor = getIntEnvOrDefault("SMALL_BIG_DISK_SIZES_MAX_PROPORTION_FACTOR", 10)
@@ -581,7 +581,7 @@ func ConfigureEnv(ctx context.Context) {
 	Config.OperatorPodNamespace = os.Getenv("POD_NAMESPACE")
 	Config.RbacNamespaces = getStringSlice("WEKA_RBAC_NAMESPACES")
 	Config.OperatorDeploymentName = os.Getenv("OPERATOR_DEPLOYMENT_NAME")
-	Config.OperatorImage = os.Getenv("OPERATOR_IMAGE")
+	Config.OperatorImage = imageEnvOrDefault("OPERATOR_IMAGE", "")
 	if Config.Mode == OperatorModeManager {
 		Config.BindAddress.Metrics = getEnvOrFail("OPERATOR_METRICS_BIND_ADDRESS")
 		Config.BindAddress.HealthProbe = getEnvOrFail("HEALTH_PROBE_BIND_ADDRESS")
@@ -610,15 +610,15 @@ func ConfigureEnv(ctx context.Context) {
 	Config.WekaHome.Reporter.Interval = getDurationEnvOrDefault("WEKA_OPERATOR_REPORTER_INTERVAL", 60*time.Second)
 	Config.WekaHome.Reporter.IdentitySecretName = getEnvOrDefault("WEKA_OPERATOR_REPORTER_IDENTITY_SECRET", "weka-operator-wekahome-identity")
 	Config.DebugSleep = getIntEnvOrDefault("WEKA_OPERATOR_DEBUG_SLEEP", 3)
-	Config.MaintenanceImage = getEnvOrDefault("WEKA_MAINTENANCE_IMAGE", "registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055")
-	Config.EnvoyImage = getEnvOrDefault("ENVOY_IMAGE", "docker.io/envoyproxy/envoy:v1.31-latest")
+	Config.MaintenanceImage = imageEnvOrDefault("WEKA_MAINTENANCE_IMAGE", "registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055")
+	Config.EnvoyImage = imageEnvOrDefault("ENVOY_IMAGE", "docker.io/envoyproxy/envoy:v1.31-latest")
 	Config.Upgrade.ComputeThresholdPercent = getIntEnvOrDefault("UPGRADE_COMPUTE_THRESHOLD_PERCENT", 90)
 	Config.Upgrade.DriveThresholdPercent = getIntEnvOrDefault("UPGRADE_DRIVE_THRESHOLD_PERCENT", 90)
 	Config.Upgrade.MaxDeactivatingContainersPercent = getIntEnvOrDefault("UPGRADE_MAX_DEACTIVATING_CONTAINERS_PERCENT", 10)
 	Config.Upgrade.ImagePrePullEnabled = getBoolEnvOrDefault("UPGRADE_IMAGE_PRE_PULL_ENABLED", true)
 	Config.Upgrade.ImagePrePullTimeout = getDurationEnvOrDefault("UPGRADE_IMAGE_PRE_PULL_TIMEOUT", 20*time.Minute)
 	Config.MaintenanceImagePullSecret = os.Getenv("WEKA_MAINTENANCE_IMAGE_PULL_SECRET")
-	Config.Otel.PythonPackagesInstallerImage = os.Getenv("WEKA_OTEL_PACKAGES_INSTALLER_IMAGE") // No default - opt-in only
+	Config.Otel.PythonPackagesInstallerImage = imageEnvOrDefault("WEKA_OTEL_PACKAGES_INSTALLER_IMAGE", "") // No default - opt-in only
 	Config.GkeCompatibility.DisableDriverSigning = getBoolEnvOrDefault("WEKA_COS_ALLOW_DISABLE_DRIVER_SIGNING", false)
 	Config.GkeCompatibility.HugepageConfiguration.Enabled = getBoolEnvOrDefault("WEKA_COS_ALLOW_HUGEPAGE_CONFIG", false)
 	Config.GkeCompatibility.HugepageConfiguration.Size = getEnvOrDefault("WEKA_COS_GLOBAL_HUGEPAGE_SIZE", "2m")
@@ -638,7 +638,7 @@ func ConfigureEnv(ctx context.Context) {
 
 	Config.Metrics.Clusters.Enabled = getBoolEnvOrDefault("METRICS_CLUSTERS_ENABLED", true)
 	Config.Metrics.Clusters.PollingRate = getDurationEnvOrDefault("METRICS_CLUSTERS_POLLING_RATE", time.Second*60)
-	Config.Metrics.Clusters.Image = env.GetString("METRICS_CLUSTERS_IMAGE", "registry.access.redhat.com/ubi9/nginx-126:9.9-1797510611")
+	Config.Metrics.Clusters.Image = imageEnvOrDefault("METRICS_CLUSTERS_IMAGE", "registry.access.redhat.com/ubi9/nginx-126:9.9-1797510611")
 	Config.Metrics.Clusters.NodeSelector = getMapEnvOrDefault("METRICS_CLUSTERS_NODE_SELECTOR", nil)
 	Config.Metrics.Containers.Enabled = getBoolEnvOrDefault("METRICS_CONTAINERS_ENABLED", true)
 	Config.Metrics.Containers.PollingRate = getDurationEnvOrDefault("METRICS_CONTAINERS_POLLING_RATE", time.Second*60)
@@ -649,8 +649,8 @@ func ConfigureEnv(ctx context.Context) {
 	Config.LocalDataPvc = env.GetString("LOCAL_DATA_PVC", "")
 	Config.DNSPolicy.K8sNetwork = env.GetString("DNS_POLICY_K8S_NETWORK", "")
 	Config.DNSPolicy.HostNetwork = env.GetString("DNS_POLICY_HOST_NETWORK", "")
-	Config.SignDrivesImage = env.GetString("SIGN_DRIVES_IMAGE", "")
-	Config.TaskmonDefaultImage = env.GetString("TASKMON_DEFAULT_IMAGE", "")
+	Config.SignDrivesImage = imageEnvOrDefault("SIGN_DRIVES_IMAGE", "")
+	Config.TaskmonDefaultImage = imageEnvOrDefault("TASKMON_DEFAULT_IMAGE", "")
 	Config.SkipUnhealthyToleration = getBoolEnvOrDefault("SKIP_UNHEALTHY_TOLERATION", false)
 	Config.SkipClientNoScheduleToleration = getBoolEnvOrDefault("SKIP_CLIENT_NO_SCHEDULE_TOLERATION", false)
 	Config.SkipAuxNoScheduleToleration = getBoolEnvOrDefault("SKIP_AUX_NO_SCHEDULE_TOLERATION", false)
@@ -706,13 +706,13 @@ func ConfigureEnv(ctx context.Context) {
 	Config.Csi.StorageClassCreationDisabled = getBoolEnvOrDefault("CSI_STORAGE_CLASS_CREATION_DISABLED", false)
 	Config.Csi.SelinuxSupport = getEnvOrDefault("CSI_SELINUX_SUPPORT", "auto")
 	Config.Csi.KubeletPath = strings.TrimRight(getEnvOrDefault("CSI_KUBELET_PATH", "/var/lib/kubelet"), "/")
-	Config.Csi.WekafsImage = env.GetString("CSI_IMAGE", "")
-	Config.Csi.ProvisionerImage = env.GetString("CSI_PROVISIONER_IMAGE", "")
-	Config.Csi.AttacherImage = env.GetString("CSI_ATTACHER_IMAGE", "")
-	Config.Csi.LivenessProbeImage = env.GetString("CSI_LIVENESSPROBE_IMAGE", "")
-	Config.Csi.ResizerImage = env.GetString("CSI_RESIZER_IMAGE", "")
-	Config.Csi.SnapshotterImage = env.GetString("CSI_SNAPSHOTTER_IMAGE", "")
-	Config.Csi.RegistrarImage = env.GetString("CSI_REGISTRAR_IMAGE", "")
+	Config.Csi.WekafsImage = imageEnvOrDefault("CSI_IMAGE", "")
+	Config.Csi.ProvisionerImage = imageEnvOrDefault("CSI_PROVISIONER_IMAGE", "")
+	Config.Csi.AttacherImage = imageEnvOrDefault("CSI_ATTACHER_IMAGE", "")
+	Config.Csi.LivenessProbeImage = imageEnvOrDefault("CSI_LIVENESSPROBE_IMAGE", "")
+	Config.Csi.ResizerImage = imageEnvOrDefault("CSI_RESIZER_IMAGE", "")
+	Config.Csi.SnapshotterImage = imageEnvOrDefault("CSI_SNAPSHOTTER_IMAGE", "")
+	Config.Csi.RegistrarImage = imageEnvOrDefault("CSI_REGISTRAR_IMAGE", "")
 	Config.Csi.PreventNewWorkloadOnClientContainerNotRunning = getBoolEnvOrDefault("CSI_PREVENT_NEW_WORKLOAD_ON_CLIENT_CONTAINER_NOT_RUNNING", true)
 	Config.Csi.LogLevel = getIntEnvOrDefault("CSI_LOG_LEVEL", 5)
 	Config.Csi.HostNetwork = getBoolEnvOrDefault("CSI_HOST_NETWORK", false)
@@ -738,8 +738,8 @@ func ConfigureEnv(ctx context.Context) {
 	LoadCapacityEnv()
 
 	// Builder images configuration
-	Config.BuilderImages.Default = getEnvOrDefault("BUILDER_IMAGE_DEFAULT", "quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22")
-	Config.BuilderImages.Ubuntu24 = getEnvOrDefault("BUILDER_IMAGE_UBUNTU24", "quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24")
+	Config.BuilderImages.Default = imageEnvOrDefault("BUILDER_IMAGE_DEFAULT", "quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22")
+	Config.BuilderImages.Ubuntu24 = imageEnvOrDefault("BUILDER_IMAGE_UBUNTU24", "quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24")
 	Config.BuilderImages.Nixos = loadNixosBuilderImages()
 
 	// Port allocation configuration
@@ -831,6 +831,17 @@ func getEnvOrFail(envKey string) string {
 	return val
 }
 
+// relatedImagePrefix is Red Hat's naming convention for operand image env vars in disconnected-capable OLM bundles;
+// the bundle build renames every image env var to it, Helm keeps the plain names.
+const relatedImagePrefix = "RELATED_IMAGE_"
+
+func imageEnvOrDefault(envKey, defaultVal string) string {
+	if val, found := os.LookupEnv(relatedImagePrefix + envKey); found {
+		return val
+	}
+	return getEnvOrDefault(envKey, defaultVal)
+}
+
 func getEnvOrDefault(envKey, defaultVal string) string {
 	val, found := os.LookupEnv(envKey)
 	if !found {
@@ -851,7 +862,7 @@ func loadNixosBuilderImages() map[string]string {
 		if !found {
 			continue
 		}
-		gcc, ok := strings.CutPrefix(key, "BUILDER_IMAGE_NIXOS_GCC")
+		gcc, ok := strings.CutPrefix(strings.TrimPrefix(key, relatedImagePrefix), "BUILDER_IMAGE_NIXOS_GCC")
 		if !ok {
 			continue
 		}

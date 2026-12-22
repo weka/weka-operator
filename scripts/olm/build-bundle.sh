@@ -75,6 +75,11 @@ if [[ $PIN_DIGESTS == 1 ]]; then
   read_images
 fi
 
+# Red Hat's disconnected guideline: operand images reach the operator as RELATED_IMAGE_* env vars, which
+# internal/config reads before the plain names. operator-sdk also lists these in relatedImages, under readable names.
+IMAGE_REF=$image_ref yq -i "($manager | .env[] | select(.name | test(\"IMAGE\")) | select(.value != null and (.value | test(strenv(IMAGE_REF)))) | .name) |= \"RELATED_IMAGE_\" + ." \
+  "$work/manifests.yaml"
+
 manager_image=$(yq "$manager | .image" "$work/manifests.yaml")
 
 rm -rf bundle
@@ -94,6 +99,7 @@ cat "$work/manifests.yaml" | "$OPERATOR_SDK" generate bundle -q --overwrite \
 csv=bundle/manifests/$PACKAGE.clusterserviceversion.yaml
 IMAGES=$(printf '%s\n' "${images[@]}") IMG=$manager_image yq -i '
   .spec.relatedImages += (strenv(IMAGES) | split("\n") | to_entries | map({"name": "image-" + (.key | tostring), "image": .value}))
+  | .spec.relatedImages |= unique_by(.image)
   | .metadata.annotations.containerImage = strenv(IMG)' "$csv"
 # Disconnected mirroring (oc-mirror, ImageDigestMirrorSet) resolves images by digest, so only a digest-pinned bundle may claim it.
 DISCONNECTED=$([[ $PIN_DIGESTS == 1 ]] && echo true || echo false) \

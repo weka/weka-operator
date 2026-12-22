@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/weka/weka-operator/internal/config"
@@ -75,5 +76,28 @@ func TestLoadCapacityEnv_RederivesFormClusterMinimumsAndFullPcpus(t *testing.T) 
 	}
 	if !config.Config.FullPcpusOnly {
 		t.Error("Config.FullPcpusOnly = false, want true: LoadCapacityEnv must read FULL_PCPUS_ONLY for CLI callers")
+	}
+}
+
+func TestConfigureEnv_RelatedImagePrefixWinsOverPlainName(t *testing.T) {
+	for _, required := range []string{"VERSION", "OPERATOR_METRICS_BIND_ADDRESS", "HEALTH_PROBE_BIND_ADDRESS",
+		"WEKA_OPERATOR_MAINTENANCE_SA_NAME", "NODE_AGENT_DAEMONSET_NAME", "WEKA_OPERATOR_SERVICE_ACCOUNT_NAME"} {
+		t.Setenv(required, "test")
+	}
+	t.Setenv("CSI_PROVISIONER_IMAGE", "registry.example/plain:1")
+	t.Setenv("RELATED_IMAGE_CSI_PROVISIONER_IMAGE", "registry.example/related@sha256:aa")
+	t.Setenv("ENVOY_IMAGE", "registry.example/envoy:2")
+	t.Setenv("RELATED_IMAGE_BUILDER_IMAGE_NIXOS_GCC16", "registry.example/nixos@sha256:bb")
+
+	config.ConfigureEnv(context.Background())
+
+	if got := config.Config.Csi.ProvisionerImage; got != "registry.example/related@sha256:aa" {
+		t.Errorf("Csi.ProvisionerImage = %q, want the RELATED_IMAGE_ value", got)
+	}
+	if got := config.Config.EnvoyImage; got != "registry.example/envoy:2" {
+		t.Errorf("EnvoyImage = %q, want the plain ENVOY_IMAGE value when no RELATED_IMAGE_ is set", got)
+	}
+	if got := config.Config.BuilderImages.Nixos["nixos-gcc16"]; got != "registry.example/nixos@sha256:bb" {
+		t.Errorf("BuilderImages.Nixos[nixos-gcc16] = %q, want the RELATED_IMAGE_ value", got)
 	}
 }
