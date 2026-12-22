@@ -95,6 +95,9 @@ csv=bundle/manifests/$PACKAGE.clusterserviceversion.yaml
 IMAGES=$(printf '%s\n' "${images[@]}") IMG=$manager_image yq -i '
   .spec.relatedImages += (strenv(IMAGES) | split("\n") | to_entries | map({"name": "image-" + (.key | tostring), "image": .value}))
   | .metadata.annotations.containerImage = strenv(IMG)' "$csv"
+# Disconnected mirroring (oc-mirror, ImageDigestMirrorSet) resolves images by digest, so only a digest-pinned bundle may claim it.
+DISCONNECTED=$([[ $PIN_DIGESTS == 1 ]] && echo true || echo false) \
+  yq -i '.metadata.annotations."features.operators.openshift.io/disconnected" = strenv(DISCONNECTED)' "$csv"
 ICON=$(base64 <config/manifests/weka-operator-icon.svg | tr -d '\n') \
   yq -i '.spec.icon = [{"base64data": strenv(ICON), "mediatype": "image/svg+xml"}]' "$csv"
 
