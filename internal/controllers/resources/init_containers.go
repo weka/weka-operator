@@ -5,7 +5,6 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 
-	"github.com/weka/weka-operator/internal/config"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 )
 
@@ -27,8 +26,9 @@ echo "UIO module loaded successfully"
 	hostPathType := v1.HostPathUnset
 
 	uioInitContainer := v1.Container{
-		Name:      "uio-loader-init",
-		Image:     config.Config.MaintenanceImage,
+		Name: "uio-loader-init",
+		// The pod's own WEKA image: it ships kmod and runs as root, unlike the maintenance image (ubi-minimal).
+		Image:     pod.Spec.Containers[0].Image,
 		Command:   command,
 		Resources: HelperContainerResources(),
 		SecurityContext: &v1.SecurityContext{
