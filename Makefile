@@ -383,7 +383,8 @@ CHANNELS ?= stable
 DEFAULT_CHANNEL ?= stable
 # "v4.14" means 4.14 and later; "v4.14-v4.19" bounds the range.
 OCP_VERSIONS ?= v4.14
-# Set to 1 to rewrite the manager image and *_IMAGE env values to digests (needs skopeo and registry access).
+# Set to 1 to rewrite the manager image and *_IMAGE env values to digests (needs skopeo and registry access) and mark the
+# CSV as disconnected-capable. Release bundles for certification need it.
 PIN_DIGESTS ?= 0
 CONTAINER_TOOL ?= docker
 
