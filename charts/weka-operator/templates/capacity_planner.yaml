@@ -52,8 +52,14 @@ spec:
         - name: capacity-planner
           image: "{{ .Values.image.repository }}:{{if not (empty .Values.image.tag)}}{{ .Values.image.tag }}{{else}}{{ .Chart.Version }}{{end}}"
           imagePullPolicy: IfNotPresent
+          {{- if dig "ui" "enabled" false .Values.capacityPlanner }}
+          command: ["/weka-capacity"]
+          # Listens on the pod's loopback only: reachable through kubectl port-forward, not the pod network.
+          args: ["--namespace", "{{ .Release.Namespace }}", "--operator-namespace", "{{ .Release.Namespace }}", "serve"]
+          {{- else }}
           command: ["/bin/sleep"]
           args: ["infinity"]
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

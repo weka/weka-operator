@@ -37,6 +37,12 @@ deployController: true
 # @section -- Capacity planner tool
 deployCapacityPlanner: false
 capacityPlanner:
+  ui:
+    # -- Run `weka-capacity serve` in the toolbox pod: a read-only web UI for plan and explore-nodes on
+    # port 8080, reached with `kubectl port-forward deploy/<prefix>-capacity-planner 8080:8080`. No Service
+    # or auth is created; who may port-forward is who may use it. `kubectl exec` into the pod still works.
+    # @section -- Capacity planner tool
+    enabled: false
   # -- Resources of the capacity-planner toolbox pod. Requests are small so it schedules anywhere;
   # limits are deliberately loose, since the pod idles until someone execs a plan run and admission
   # policies commonly reject a container with no limits at all. Raise the memory limit if a large

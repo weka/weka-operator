@@ -79,6 +79,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | capacityPlanner.nodeSelector | object | `{}` | nodeSelector of the capacity-planner toolbox pod. |
 | capacityPlanner.resources | object | `{"limits":{"cpu":2,"memory":"4Gi"},"requests":{"cpu":"50m","memory":"64Mi"}}` | Resources of the capacity-planner toolbox pod. Requests are small so it schedules anywhere; limits are deliberately loose, since the pod idles until someone execs a plan run and admission policies commonly reject a container with no limits at all. Raise the memory limit if a large plan run gets OOM-killed. |
 | capacityPlanner.tolerations | list | `[]` | Tolerations of the capacity-planner toolbox pod. |
+| capacityPlanner.ui.enabled | bool | `false` | Run `weka-capacity serve` in the toolbox pod: a read-only web UI for plan and explore-nodes on port 8080, reached with `kubectl port-forward deploy/<prefix>-capacity-planner 8080:8080`. No Service or auth is created; who may port-forward is who may use it. `kubectl exec` into the pod still works. |
 | deployCapacityPlanner | bool | `false` | Deploy a standalone capacity-planner toolbox pod (runs `weka-capacity` from the operator image; exec into it to preview capacity plans without touching the operator pod). |
 
 ### Node lifecycle & cleanup

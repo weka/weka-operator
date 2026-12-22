@@ -276,6 +276,64 @@ runs it through the exact same node-inventory collector and the exact same pure 
 The rest of the output (TARGET, RAW CAPACITY, FEASIBILITY, DRIVE/COMPUTE tables, SUMMARY, exit code) is
 identical in shape to the `--cluster` path.
 
+## Visual planner (`serve`)
+
+`weka-capacity serve` runs a small web UI over the same `plan` and `explore-nodes` code. It is
+read-only: it lists WekaClusters, nodes, pods, WekaContainers and Deployments, and never writes.
+
+**Locally** against a kubeconfig, then open <http://127.0.0.1:8080>:
+
+```bash
+make build-weka-capacity
+./bin/weka-capacity serve                 # --listen 127.0.0.1:8080 by default
+```
+
+The global `-n` (cluster namespace, the page's default) and `--operator-namespace` apply as for `plan`.
+
+**In-cluster**: set `capacityPlanner.ui.enabled=true` together with `deployCapacityPlanner=true`. The
+toolbox pod then runs `weka-capacity serve` (on the pod's loopback, port 8080) instead of idling, with
+`-n` and `--operator-namespace` set to the release namespace. Reach it with a port-forward, then open
+<http://127.0.0.1:8080>:
+
+```bash
+kubectl -n weka-operator-system port-forward deploy/weka-operator-capacity-planner 8080:8080
+```
+
+`kubectl exec` into the pod keeps working for the CLI.
+
+**Security.** There is no Service, Ingress or login: whoever may port-forward to the pod
+(`pods/portforward` in its namespace) may use the UI, with the toolbox ServiceAccount's read-only
+access. Running it locally uses your own kubeconfig's access. It answers only requests addressed to
+`localhost`, `127.0.0.1` or `::1` (so another web page cannot reach it by DNS rebinding); do not change
+`--listen` to a non-loopback address on a shared machine.
+
+**What it shows.**
+
+- **Plan** tab: pick an existing WekaCluster (its live values show as placeholders; empty fields keep
+  them) or a new cluster (node selector, failure-domain label), and override capacity, ratio,
+  protection, container counts/cores, the ssdproxy version and, under *Advanced*, the constraints.
+  The result shows FEASIBLE / INFEASIBLE / DEFERRED, desired vs current TLC/QLC, the plan's per-node
+  table (the JSON `nodes` below: TLC/QLC bars for existing, grown and new capacity, drive and compute
+  cores and compute hugepages before → after), the refusal reason with its binding, fixes and rejected
+  nodes, nodes that get no new drive capacity, warnings and over-provision notes. *Copy as CLI* gives
+  the equivalent `weka-capacity plan` command.
+- **Nodes** tab: the `explore-nodes` view (used/free TLC, QLC, cores, hugepages and memory, eligibility,
+  and the WekaContainers on each node with their weka cores and the CPUs their pods request).
+
+**API.** The page uses three endpoints, usable directly with `curl`:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/clusters[?namespace=<ns>]` | `{namespace, operatorNamespace, clusters}`: the namespaces the server used and the WekaClusters with their sizing fields |
+| `GET /api/nodes[?selector=<k=v,...>&fdLabel=<key>&fromOperator=false]` | exactly `--output json explore-nodes` (selector defaults to `weka.io/supports-backends=true`) |
+| `POST /api/plan` (`Content-Type: application/json`) | exactly `--output json plan` |
+
+The `POST /api/plan` body names the `plan` flags in camelCase, plus `namespace`, e.g.
+`{"cluster":"c1","clusterCapacity":"60TiB","driveTypesRatio":"1:4","driveContainers":8,"constraints":{"fromOperator":"false","allowSingleParity":true}}`
+or `{"newCluster":true,"clusterCapacity":"30TiB","stripeWidth":3,"redundancy":2,"hotSpare":1}`.
+Invalid input answers 400 with the CLI's error message. An infeasible or deferred plan is still a 200;
+read `feasible` and `deferred`. Requests are served one at a time.
+
 ## Fidelity: how it stays in sync with the operator
 
 The CLI is intentionally the *same code* as the operator, not a reimplementation:
@@ -409,6 +467,8 @@ Top level is an array of node objects:
   }
 ]
 ```
+Each `Consumers` entry is a WekaContainer on the node: `Cores` is the CPUs its pod requests (what the
+node's headroom is charged), `NumCores` its weka cores (`spec.numCores`).
 
 ## `plan` worked examples
 
@@ -523,6 +583,25 @@ JSON for the same plan (`--output json`, trimmed):
 `feasible` is false when the plan is infeasible or deferred. A deferred plan adds `"deferred": "<the
 operator's reason>"`, and nodes that get no new drive capacity add `"noNewDriveCapacity": {"<node>":
 "<reason>"}`; both are left out otherwise.
+
+`nodes` lists every node that holds a drive or compute container of the cluster before or after the
+plan, sorted by failure domain, then node:
+```json
+{ "node": "node07", "fdValue": "node07",
+  "drive": { "fromTlcGiB": 7584, "toTlcGiB": 11378, "fromQlcGiB": 0, "toQlcGiB": 0, "fromCores": 2, "toCores": 3 },
+  "compute": { "name": "cap-test-compute-...", "node": "node07", "fromCores": 4, "toCores": 6,
+               "fromHugepagesMiB": 13080, "hugepagesMiB": 19620, "deferred": true } }
+```
+It is a view of the planner's inputs and result: the cluster's existing drive and compute containers as
+the planner sees them (containers being deleted are not counted), plus the grows, creates and compute
+layout it decided. `drive` or `compute` is `null` on a node without that container either way; a create
+has `from*` 0. Cores are weka cores (`numCores`), not the CPUs a pod requests. `compute` has the same
+shape as `createCompute` / `growCompute`; `deferred` marks a grow applied on the next pod (re)creation.
+A compute grow is what the operator applies: cores rise to the layout's, hugepages to the higher of the
+layout's and the current figure, each on its own; a layout entry with fewer cores leaves the container as
+it is. An explicit `computeHugepages` replaces the layout's hugepages, as the operator applies it, in
+`nodes` and in `createCompute` / `growCompute`. `nodes` is empty when planning is deferred for an unscheduled drive container, since no plan is
+made then.
 
 ### Infeasible — capacity-bound (fix tips + non-zero exit)
 

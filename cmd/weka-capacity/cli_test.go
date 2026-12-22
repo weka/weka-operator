@@ -107,23 +107,40 @@ func TestApplyConstraintOverrides(t *testing.T) {
 	}
 }
 
-// TestComputeGrowDiff covers the compute create/grow derivation from the ComputeLayout vs existing.
+// An explicit computeHugepages replaces every planned compute hugepages figure, as the controller applies it.
+func TestAppliedComputeLayout(t *testing.T) {
+	layout := []capacityplanner.ComputeContainerSpec{{Node: "n1", NumCores: 4, HugepagesMiB: 12800}}
+	if got := appliedComputeLayout(layout, 0); got[0].HugepagesMiB != 12800 {
+		t.Errorf("no override: %+v", got)
+	}
+	if got := appliedComputeLayout(layout, 20000); got[0].HugepagesMiB != 20000 || layout[0].HugepagesMiB != 12800 {
+		t.Errorf("override 20000: got %+v, plan's layout %+v (must stay untouched)", got, layout)
+	}
+}
+
+// TestComputeGrowDiff covers the compute create/grow derivation from the ComputeLayout vs existing, with
+// cores and hugepages ratcheting on their own as applyPlannerComputeGrowth applies them.
 func TestComputeGrowDiff(t *testing.T) {
 	existing := []capacityplanner.ExistingComputeContainer{
-		{Name: "c-n1", Node: "n1", NumCores: 4},
-		{Name: "c-n2", Node: "n2", NumCores: 8},
+		{Name: "c-n1", Node: "n1", NumCores: 4, HugepagesMiB: 14000},
+		{Name: "c-n2", Node: "n2", NumCores: 8, HugepagesMiB: 12800},
+		{Name: "c-n4", Node: "n4", NumCores: 6, HugepagesMiB: 18000},
+		{Name: "c-n5", Node: "n5", NumCores: 6, HugepagesMiB: 18000},
 	}
 	layout := []capacityplanner.ComputeContainerSpec{
-		{Node: "n1", NumCores: 8, HugepagesMiB: 12800}, // grow 4->8
+		{Node: "n1", NumCores: 8, HugepagesMiB: 12800}, // grow 4->8, hugepages kept at the higher 14000
 		{Node: "n2", NumCores: 8, HugepagesMiB: 12800}, // unchanged (no row)
 		{Node: "n3", NumCores: 6, HugepagesMiB: 9600},  // create
+		{Node: "n4", NumCores: 6, HugepagesMiB: 21890}, // hugepages-only grow
+		{Node: "n5", NumCores: 4, HugepagesMiB: 30000}, // fewer cores: the controller leaves it untouched
 	}
 	create, grow := computeGrowDiff(existing, layout)
 	if len(create) != 1 || create[0].Node != "n3" || create[0].Name != "" || create[0].ToCores != 6 || create[0].Deferred {
 		t.Errorf("create = %+v, want one (non-deferred) create on node n3 @6 cores with no container name", create)
 	}
-	if len(grow) != 1 || grow[0].Name != "c-n1" || grow[0].Node != "n1" || grow[0].FromCores != 4 || grow[0].ToCores != 8 || !grow[0].Deferred {
-		t.Errorf("grow = %+v, want one deferred grow c-n1 on n1 4->8", grow)
+	if len(grow) != 2 || grow[0].Name != "c-n1" || grow[0].ToCores != 8 || grow[0].HugepagesMiB != 14000 || !grow[0].Deferred ||
+		grow[1].Name != "c-n4" || grow[1].ToCores != 6 || grow[1].HugepagesMiB != 21890 {
+		t.Errorf("grow = %+v, want c-n1 4->8 cores keeping 14000 MiB, and c-n4 hugepages 18000->21890", grow)
 	}
 }
 
@@ -207,5 +224,54 @@ func TestPlanSummary(t *testing.T) {
 	}
 	if strings.Contains(got, "INFEASIBLE") {
 		t.Errorf("feasible summary must not mention INFEASIBLE\n---\n%s", got)
+	}
+}
+
+// TestNodeChanges covers the per-node view: existing drives with a grow, a create, an unchanged and a
+// grown compute container, a compute create, and FDs from the inventory for compute-only nodes too.
+func TestNodeChanges(t *testing.T) {
+	result := &inventory.Result{
+		FDByNode: map[string]string{"n1": "r1", "n2": "r1", "n3": "r2"}, // drive candidates only
+		Inventory: []capacityplanner.NodeCapacity{{NodeName: "n1", FDValue: "r1"}, {NodeName: "n2", FDValue: "r1"},
+			{NodeName: "n3", FDValue: "r2"}, {NodeName: "n4", FDValue: "r2"}},
+		ExistingDrives:  []capacityplanner.ExistingContainer{{Name: "d1", Node: "n1", TlcGiB: 100, QlcGiB: 400, NumCores: 1}, {Name: "d2", Node: "n2", TlcGiB: 100, NumCores: 1}},
+		ExistingCompute: []capacityplanner.ExistingComputeContainer{{Name: "c1", Node: "n1", NumCores: 2, HugepagesMiB: 6000}, {Name: "c4", Node: "n4", NumCores: 3, HugepagesMiB: 9000}},
+	}
+	plan := &capacityplanner.CapacityPlan{
+		Grow:          []capacityplanner.ContainerGrowth{{Name: "d1", NewTlcGiB: 150, NewQlcGiB: 600, NewCores: 2}},
+		Create:        []capacityplanner.NewContainer{{Node: "n3", FDValue: "r2", TlcGiB: 150, NumCores: 2}},
+		ComputeLayout: []capacityplanner.ComputeContainerSpec{{Node: "n1", NumCores: 2, HugepagesMiB: 6000}, {Node: "n4", NumCores: 4, HugepagesMiB: 12000}, {Node: "n2", NumCores: 1, HugepagesMiB: 3000}},
+	}
+	got := map[string]nodeChange{}
+	var order []string
+	for _, n := range nodeChanges(result, plan, plan.ComputeLayout, true) {
+		got[n.Node] = n
+		order = append(order, n.Node)
+	}
+	if strings.Join(order, ",") != "n1,n2,n3,n4" {
+		t.Errorf("order = %v, want by FD then node", order)
+	}
+	if d := got["n1"].Drive; d == nil || *d != (driveChange{FromTlcGiB: 100, ToTlcGiB: 150, FromQlcGiB: 400, ToQlcGiB: 600, FromCores: 1, ToCores: 2}) {
+		t.Errorf("n1 drive = %+v, want the grow 100→150 TLC, 400→600 QLC, 1→2 cores", d)
+	}
+	if c := got["n1"].Compute; c == nil || c.FromCores != 2 || c.ToCores != 2 || c.Deferred {
+		t.Errorf("n1 compute = %+v, want unchanged 2 cores", c)
+	}
+	if c := got["n2"].Compute; c == nil || c.FromCores != 0 || c.ToCores != 1 || c.HugepagesMiB != 3000 {
+		t.Errorf("n2 compute = %+v, want a create with 1 core", c)
+	}
+	if d := got["n3"].Drive; d == nil || d.FromTlcGiB != 0 || d.ToTlcGiB != 150 || got["n3"].Compute != nil {
+		t.Errorf("n3 = %+v, want a drive create and no compute", got["n3"])
+	}
+	if n := got["n4"]; n.FDValue != "r2" || n.Drive != nil || n.Compute == nil || n.Compute.ToCores != 4 || !n.Compute.Deferred {
+		t.Errorf("n4 = %+v, want compute-only in r2, grown 3→4", n)
+	}
+	// An unscheduled drive container defers planning: there is no per-node plan.
+	if got := nodeChanges(result, plan, plan.ComputeLayout, false); got == nil || len(got) != 0 {
+		t.Errorf("deferred before planning: nodes = %+v, want none", got)
+	}
+	// No node matched the selectors: the existing containers are still shown.
+	if got := nodeChanges(&inventory.Result{ExistingDrives: result.ExistingDrives}, &capacityplanner.CapacityPlan{}, nil, true); len(got) != 2 {
+		t.Errorf("empty inventory: nodes = %+v, want the 2 existing drive nodes", got)
 	}
 }
