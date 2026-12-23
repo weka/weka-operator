@@ -91,6 +91,8 @@ type ContainerController struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 //+kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=create;get;list;watch;delete
 //+kubebuilder:rbac:groups=storage.k8s.io,resources=csidrivers,verbs=create;get;list;watch;delete
+//+kubebuilder:rbac:groups=objectstorage.k8s.io,resources=bucketclasses;bucketaccessclasses,verbs=create;get;list;watch;update;delete
+//+kubebuilder:rbac:groups=objectstorage.k8s.io,resources=buckets,verbs=list
 //+kubebuilder:rbac:namespace=weka-operator-namespaced,groups=coordination.k8s.io,resources=leases,verbs=create;delete;get;list;patch;update;watch
 //+kubebuilder:rbac:groups=resource.k8s.io,resources=deviceclasses,verbs=get;list;watch
 //+kubebuilder:rbac:namespace=weka-operator-namespaced,groups=resource.k8s.io,resources=resourceclaims,verbs=get;list;watch;create;delete

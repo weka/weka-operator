@@ -10,6 +10,8 @@ import (
 type ConfigurationPayload struct {
 	// Csi configures the embedded CSI deployment.
 	Csi *CsiSpec `json:"csi,omitempty"`
+	// Cosi configures the weka-cosi COSI driver deployment (Tech Preview).
+	Cosi *CosiSpec `json:"cosi,omitempty"`
 	// Drivers configures the drivers build and distribution.
 	Drivers *DriversSpec `json:"drivers,omitempty"`
 	// Scheduling configures scheduling behavior of operator-managed pods.
@@ -96,6 +98,15 @@ type CsiSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	SystemicFailureThreshold *int32 `json:"systemicFailureThreshold,omitempty"`
+}
+
+// CosiSpec groups settings of the weka-cosi COSI driver deployment
+type CosiSpec struct {
+	// InstallationEnabled controls whether the operator deploys weka-cosi for WekaClusters with S3. When
+	// unset, the operator's COSI_INSTALLATION_ENABLED setting (Helm cosi.installationEnabled) applies. It can
+	// only turn COSI off: turning it on needs cosi.installationEnabled at install, which adds the driver's
+	// RBAC and images.
+	InstallationEnabled *bool `json:"installationEnabled,omitempty"`
 }
 
 // DriversSpec groups settings of the drivers build and distribution

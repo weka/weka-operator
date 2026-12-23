@@ -449,10 +449,29 @@ spec:
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.cpu }}"
             - name: CSI_NODE_REGISTRAR_REQUESTS_MEMORY
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.memory }}"
-            {{- $cosiImage := (.Values.cosi | default dict).image | default dict }}
+            {{- $cosi := .Values.cosi | default dict }}
+            {{- $cosiImage := $cosi.image | default dict }}
+            {{- if and $cosi.installationEnabled (not (and $cosiImage.repository $cosi.sidecarImage)) }}
+            {{- fail "cosi.installationEnabled needs cosi.image.repository and cosi.sidecarImage (the objectstorage-sidecar image of the installed COSI release)" }}
+            {{- end }}
+            {{- if $cosi.installationEnabled }}
+            {{- /* weka-cosi speaks objectstorage.k8s.io/v1alpha2, which starts at COSI v0.3.0 (release candidates included). */}}
+            {{- $sidecarTag := regexFind ":[^:/]+$" (regexReplaceAll "@.*$" $cosi.sidecarImage "") | trimPrefix ":" }}
+            {{- if not (and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $sidecarTag) (semverCompare ">=0.3.0-0" $sidecarTag)) }}
+            {{- fail (printf "cosi.sidecarImage %q: needs an objectstorage-sidecar tag v0.3.0 or later (v1alpha2)" $cosi.sidecarImage) }}
+            {{- end }}
+            {{- end }}
+            - name: COSI_INSTALLATION_ENABLED
+              value: "{{ $cosi.installationEnabled | default false }}"
+            - name: COSI_CLASS_CREATION_DISABLED
+              value: "{{ $cosi.classCreationDisabled | default false }}"
             {{- with $cosiImage.repository }}
             - name: COSI_IMAGE
               value: "{{ . }}:{{ $cosiImage.tag | default $.Chart.Version }}"
+            {{- end }}
+            {{- with $cosi.sidecarImage }}
+            - name: COSI_SIDECAR_IMAGE
+              value: "{{ . }}"
             {{- end }}
             - name: SYSLOG_PACKAGE
               value: "{{ .Values.syslogPackage }}"

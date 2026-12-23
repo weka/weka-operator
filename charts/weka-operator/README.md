@@ -66,6 +66,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | builderImages | object | `{"default":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1","nixos":{"gcc15":"quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"},"ubuntu24":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24-v1"}` | Driver builder images. `default` is the Ubuntu 22 builder, `ubuntu24` is used for Ubuntu 24 nodes, and `nixos` holds NixOS builders keyed by the gcc major of the NixOS kernel they are built for (a node's OS is reported by discovery as "nixos-gcc<major>"). |
 | cosi.image.repository | string | `"quay.io/weka.io/weka-cosi"` | COSI driver image repository. Empty: COSI_IMAGE is not set. |
 | cosi.image.tag | string | the chart version | COSI driver image tag. Override only. |
+| cosi.sidecarImage | string | `""` | Upstream COSI objectstorage-sidecar image, run next to the driver; the same COSI release as the installed COSI core. No default: required when installationEnabled is true. |
 | envoyImage | string | `"docker.io/envoyproxy/envoy:v1.31-latest"` | Management proxy (envoy) image. |
 | image.repository | string | `"quay.io/weka.io/weka-operator"` | Operator image repository. |
 | image.tag | string | the chart version | Operator image tag. Override only. |
@@ -106,6 +107,13 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | hugepagesQlcRatio | int | `6000` | Hugepages capacity ratio for QLC drives, see `hugepagesTlcRatio`. |
 | hugepagesTlcRatio | int | `1000` | Hugepages capacity ratio for TLC drives, used for compute containers. Hugepages are allocated from raw drive capacity: clusterHugepages = tlcCapacityGiB / hugepagesTlcRatio + qlcCapacityGiB / hugepagesQlcRatio. TLC drives require more hugepages per GiB than QLC drives. |
 | hugepagesUpdate | object | `{"compute":false,"drive":false}` | Hugepages update propagation to existing compute/drive containers. User-set hugepages values (spec.dynamicTemplate.computeHugepages / driveHugepages) are always propagated to existing containers regardless of these flags. `compute` and `drive` control auto-calculation from cluster capacity for containers where no explicit value is set in the spec. S3/NFS/DataServices hugepages are always propagated using per-role defaults unless overridden in the spec. |
+
+### COSI
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| cosi.classCreationDisabled | bool | `false` | Do not create the default BucketClass and BucketAccessClass (`weka-<group>`) of each cluster. |
+| cosi.installationEnabled | bool | `false` | Tech Preview. Deploy the weka-cosi COSI driver for every WekaCluster with S3, and its RBAC. Needs the COSI CRDs (objectstorage.k8s.io/v1alpha2), which the operator does not install. The RBAC grants cluster-wide Secret access (the sidecar writes application Secrets in any namespace), so it is not limited by rbac.namespaces. The configuration WekaPolicy field `cosi.installationEnabled` can turn COSI off at runtime (and on again); it cannot turn it on when this value is false, since the driver's RBAC and images come from the chart. |
 
 ### CSI
 
@@ -160,7 +168,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| deploymentIdentifier | string | `""` | Identifier attached to the OTEL telemetry emitted by the operator and node agent to tell deployments apart. |
+| deploymentIdentifier | string | `""` | Identifier attached to the OTEL telemetry emitted by the operator, node agent and COSI driver to tell deployments apart. |
 | metrics.clusters | object | `{"enabled":true,"image":"registry.access.redhat.com/ubi9/nginx-126:9.9-1797510611","pollingRate":"60s"}` | Cluster-level metrics service. `enabled` toggles it, `pollingRate` is the polling interval and `image` is the image of the metrics service pods. Optionally set `nodeSelector` (commented out by default, for example `{weka.io/monitoring: "true"}`) to pin the monitoring service pods; if unset, it inherits the WekaCluster nodeSelector. |
 | metrics.containers | object | `{"enabled":true,"pollingRate":"60s","requestsTimeouts":{"getContainerInfo":"10s","register":"3s"}}` | Container-level metrics. `enabled` toggles it, `pollingRate` is the polling interval and `requestsTimeouts` holds the timeouts of the `register` and `getContainerInfo` requests. |
 | metrics.podMetrics | object | `{"enabled":true}` | Scrape pod cpu/memory from the Kubernetes metrics.k8s.io API and report it on reconcile spans. Requires metrics-server to be installed in the cluster; set `enabled` to false if it is not, to avoid a per-container "Error getting pod metrics" warning. Only the cpu/memory attributes are affected: reconcile spans still carry the weka-native process and drive counters, and metrics.containers.* is independent. |

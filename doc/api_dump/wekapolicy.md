@@ -24,6 +24,7 @@
 - [PodResourcesSpec](#podresourcesspec)
 - [ObjectReference](#objectreference)
 - [CsiSpec](#csispec)
+- [CosiSpec](#cosispec)
 - [DriversSpec](#driversspec)
 - [SchedulingSpec](#schedulingspec)
 - [PodRotationSpec](#podrotationspec)
@@ -188,6 +189,7 @@
 | JSON Field | Type | Description |
 |------------|------|-------------|
 | csi | *CsiSpec | Csi configures the embedded CSI deployment. |
+| cosi | *CosiSpec | Cosi configures the weka-cosi COSI driver deployment (Tech Preview). |
 | drivers | *DriversSpec | Drivers configures the drivers build and distribution. |
 | scheduling | *SchedulingSpec | Scheduling configures scheduling behavior of operator-managed pods. |
 | podRotation | *PodRotationSpec | PodRotation sets the operator-wide default for replacing pods whose pod-affecting spec changed. |
@@ -270,6 +272,14 @@
 | statsFreshness | *metav1.Duration | StatsFreshness is how old a client container's stats may be and still decide the node's<br>topology.<driver>/accessible label without asking the node-agent. Default is 2m. |
 | unknownTimeout | *metav1.Duration | UnknownTimeout is how long the accessible label is kept as it is while the node-agent cannot be<br>asked about a client container, before the label is removed. Default is 5m. |
 | systemicFailureThreshold | *int32 | SystemicFailureThreshold is the percentage of a WekaClient's nodes that must be unreachable past<br>unknownTimeout for the failure to count as systemic (API, network or operator side), in which case<br>the accessible labels are kept. Default is 80. |
+
+---
+
+## CosiSpec
+
+| JSON Field | Type | Description |
+|------------|------|-------------|
+| installationEnabled | *bool | InstallationEnabled controls whether the operator deploys weka-cosi for WekaClusters with S3. When<br>unset, the operator's COSI_INSTALLATION_ENABLED setting (Helm cosi.installationEnabled) applies. It can<br>only turn COSI off: turning it on needs cosi.installationEnabled at install, which adds the driver's<br>RBAC and images. |
 
 ---
 

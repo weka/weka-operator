@@ -716,6 +716,21 @@ type CsiConfig struct {
 	Advanced *AdvancedCsiConfig `json:"advanced,omitempty"`
 }
 
+// CosiConfig configures the weka-cosi driver the operator deploys for this cluster (Tech Preview).
+// Used only when the operator is installed with cosi.installationEnabled and the cluster runs S3.
+type CosiConfig struct {
+	// COSI driver group. Clusters with the same group share one driver, named <group>.cosi.weka.io,
+	// run by the first of them. Each dot-separated part starts with a letter (the COSI sidecar checks
+	// driver names as DNS-1035 labels). Default: <cluster name>.<namespace>, with "w" before a part
+	// that starts with a digit.
+	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?(\.[a-z]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:MaxLength=40
+	CosiGroup string `json:"cosiGroup,omitempty"`
+	// Verify the certificate of the WEKA management API. Leave false while the cluster uses WEKA's
+	// default self-signed certificate, which no client can verify.
+	EnforceTrustedHttps bool `json:"enforceTrustedHttps,omitempty"`
+}
+
 type VaultConfig struct {
 	// Vault address, e.g. "https://vault.example.com:8200".
 	Address string `json:"address"`
@@ -1013,6 +1028,8 @@ type WekaClusterSpec struct {
 	Overrides *WekaClusterSpecOverrides `json:"overrides,omitempty"`
 	// Configuration for the Weka CSI Driver integration. Controls how the CSI driver discovers and connects to this cluster.
 	CsiConfig CsiConfig `json:"csiConfig,omitempty"`
+	// Configuration of the weka-cosi driver (Tech Preview) for the cluster's S3 buckets.
+	CosiConfig CosiConfig `json:"cosiConfig,omitempty"`
 	// Reference to a PVC shared by all Weka containers. Use to persist container state on nodes lacking local NVMe storage.
 	GlobalPVC *PVCConfig `json:"globalPVC,omitempty"`
 	// Name of the Kubernetes ServiceAccount for Weka container pods. Operator default is used if empty.
@@ -1269,6 +1286,14 @@ func GetCsiSecretName(clusterName string) string {
 
 func (c *WekaCluster) GetCsiSecretName() string {
 	return GetCsiSecretName(c.Name)
+}
+
+func (c *WekaCluster) GetCosiSecretName() string {
+	return "weka-cosi-" + c.Name
+}
+
+func (c *WekaCluster) GetClusterCosiUsername() string {
+	return "wekacosi" + c.GetLastGuidPart()
 }
 
 func (status *WekaClusterStatus) InitStatus() {

@@ -105,6 +105,24 @@ rules:
   - list
   - watch
 - apiGroups:
+  - objectstorage.k8s.io
+  resources:
+  - bucketaccessclasses
+  - bucketclasses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - objectstorage.k8s.io
+  resources:
+  - buckets
+  verbs:
+  - list
+- apiGroups:
   - oci.oraclecloud.com
   resources:
   - nativepodnetworks
