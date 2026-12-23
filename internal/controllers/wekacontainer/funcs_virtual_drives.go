@@ -13,8 +13,11 @@ import (
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	"go.opentelemetry.io/otel/codes"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/consts"
+	"github.com/weka/weka-operator/internal/services/discovery"
 	"github.com/weka/weka-operator/internal/services/ssdproxy"
 )
 
@@ -245,10 +248,28 @@ func (r *containerReconcilerLoop) RemoveVirtualDrives(ctx context.Context) error
 		return nil
 	}
 
-	// Find SSDProxy container on this node
+	// The proxy is kept off a cordoned node, so once its pod is gone (or was never placed) there nothing removes
+	// the VIDs until the node is uncordoned. Whether to wait or leave them behind is the user's call: say how to
+	// choose. While a placed pod exists, even a terminating one, removal is tried as usual. A proxy re-created
+	// on the cordoned node is not found at all: the lookup goes by status.nodeAffinity, set once a pod is placed.
 	ssdproxyContainer, err := r.findSSDProxyOnNode(ctx)
+	var notFound *discovery.SsdProxyNotFoundError
+	if errors.As(err, &notFound) && NodeIsUnschedulable(r.node) {
+		return r.virtualDrivesRemovalBlocked(getProxyContainerName(nodeAffinity), nodeAffinity)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to find SSDProxy container for virtual drive removal: %w", err)
+	}
+
+	if NodeIsUnschedulable(r.node) {
+		pod := &v1.Pod{}
+		podErr := r.Get(ctx, client.ObjectKeyFromObject(ssdproxyContainer), pod)
+		if podErr != nil && !apierrors.IsNotFound(podErr) {
+			return fmt.Errorf("failed to get ssdproxy pod: %w", podErr)
+		}
+		if podErr != nil || pod.Spec.NodeName == "" {
+			return r.virtualDrivesRemovalBlocked(ssdproxyContainer.Name, nodeAffinity)
+		}
 	}
 
 	// Get node agent pod
@@ -538,4 +559,13 @@ func (r *containerReconcilerLoop) getAddedVirtualDrives(ctx context.Context, ssd
 	)
 
 	return addedVirtualDrives, nil
+}
+
+// virtualDrivesRemovalBlocked waits for the user to choose between uncordoning the node and skipping the removal.
+func (r *containerReconcilerLoop) virtualDrivesRemovalBlocked(proxyName string, nodeName weka.NodeName) error {
+	msg := fmt.Sprintf("cannot remove virtual drives: ssdproxy %s has no running pod and node %s is cordoned; "+
+		"uncordon the node, or set spec.overrides.skipVirtualDrivesRemoval on this container to leave them "+
+		"(reclaim leftovers with clean-stale-virtual-drives)", proxyName, nodeName)
+	_ = r.RecordEventThrottled(v1.EventTypeWarning, "VirtualDrivesRemovalBlocked", consts.ActionDrainContainer, msg, time.Minute) //nolint:errcheck // event recording is best-effort
+	return lifecycle.NewWaitErrorWithDuration(errors.New(msg), 30*time.Second)
 }

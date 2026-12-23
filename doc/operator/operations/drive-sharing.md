@@ -809,6 +809,16 @@ allocations whose VID has a value but is missing from `addedDrives` (refreshed o
 container is READY), their VIDs are removed from the cluster and then from the proxy first. With
 `SkipVirtualDrivesRemoval` the proxy is left alone and the allocations are still dropped.
 
+### Deleting a container on a cordoned node
+
+Removing a deleted drive container's virtual drives needs the node's ssdproxy running. The ssdproxy is
+not placed on a cordoned node, so if its pod is gone (the node rebooted or failed) or was never placed,
+the deletion waits with a `VirtualDrivesRemovalBlocked` warning event on the drive container. Either uncordon the node, or
+set `spec.overrides.skipVirtualDrivesRemoval: true` on the drive container to delete it without
+removing its VIDs. VIDs left this way stay on the proxy until
+[clean-stale-virtual-drives](clean-stale-virtual-drives.md) removes them; until then they hold that
+capacity on the node's drives.
+
 ### Check Cluster Status
 
 Monitor drive container status:

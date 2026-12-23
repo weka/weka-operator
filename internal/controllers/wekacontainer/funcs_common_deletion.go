@@ -643,8 +643,8 @@ func (r *containerReconcilerLoop) ResignDrives(ctx context.Context) error {
 
 	// if node name is empty, it means no node affinity was set on wekaContainer,
 	// so we should not check if node is alive
-	// Note: we only check NodeIsReady, not NodeIsUnschedulable, because cordoned nodes
-	// are still functional and the resign drives pod has tolerations to be scheduled there
+	// Note: we only check NodeIsReady, not NodeIsUnschedulable: cordoned nodes are still functional and
+	// force-resign always tolerates the cordon (resources.ToleratesCordon)
 	if nodeName != "" && !NodeIsReady(r.node) {
 		if config.Config.CleanupRemovedNodes.CleansOnNodeRemoval() {
 			_, err := r.KubeService.GetNode(ctx, k8sTypes.NodeName(nodeName))
