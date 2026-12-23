@@ -698,6 +698,7 @@ type WekaService interface {
 	EnsureNfsIpRanges(ctx context.Context, interfaceGroupName string, targetIpRanges []string) error
 	GetS3Cluster(ctx context.Context, featureFlags *domain.FeatureFlags) (*S3Cluster, error)
 	GetUpgradePhase(ctx context.Context) (string, error)
+	DataservPreparedForUpgrade(ctx context.Context) (prepared bool, reason string, err error)
 	CreateS3Cluster(ctx context.Context, s3Params S3Params, featureFlags *domain.FeatureFlags) error
 	ListS3ClusterContainers(ctx context.Context) ([]int, error)
 	DeleteS3Cluster(ctx context.Context) error
@@ -2195,6 +2196,21 @@ func parseUpgradePhase(payload []byte) (string, error) {
 		return status.UpgradeInfo.Phase, nil
 	}
 	return "", errors.New("weka status has neither 'upgrade' nor 'upgrade_info' object")
+}
+
+// DataservPreparedForUpgrade reports whether the data-services tasks WEKA aborts for an upgrade have all ended.
+// It stays false when no upgrade phase was opened.
+func (c *CliWekaService) DataservPreparedForUpgrade(ctx context.Context) (prepared bool, reason string, err error) {
+	var resp struct {
+		Prepared bool   `json:"prepared"`
+		Reason   string `json:"reason"`
+	}
+
+	cmd := []string{"wekaauthcli", "debug", "jrpc", "has_dataserv_finished_preparing_for_upgrade"}
+	if err := c.RunJsonCmd(ctx, cmd, "DataservPreparedForUpgrade", &resp); err != nil {
+		return false, "", err
+	}
+	return resp.Prepared, resp.Reason, nil
 }
 
 func (c *CliWekaService) ListClusterContainers(ctx context.Context) ([]WekaClusterContainer, error) {
