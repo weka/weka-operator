@@ -304,6 +304,23 @@ func TestSettingsFromPayloadCsi(t *testing.T) {
 		}
 	})
 
+	t.Run("cosi installationEnabled falls back to the operator env and the policy overrides it", func(t *testing.T) {
+		prev := config.Config.Cosi.Enabled
+		t.Cleanup(func() { config.Config.Cosi.Enabled = prev })
+
+		config.Config.Cosi.Enabled = true
+		if !SettingsFromPayload(&weka.ConfigurationPayload{Cosi: &weka.CosiSpec{}}).Cosi.InstallationEnabled {
+			t.Error("unset field must follow the env (true)")
+		}
+		if SettingsFromPayload(&weka.ConfigurationPayload{Cosi: &weka.CosiSpec{InstallationEnabled: boolPtr(false)}}).Cosi.InstallationEnabled {
+			t.Error("policy false must win over env true")
+		}
+		config.Config.Cosi.Enabled = false
+		if SettingsFromPayload(nil).Cosi.InstallationEnabled {
+			t.Error("no policy must follow the env (false)")
+		}
+	})
+
 	t.Run("explicit false beats the default true", func(t *testing.T) {
 		got := SettingsFromPayload(&weka.ConfigurationPayload{
 			Csi: &weka.CsiSpec{MetricsEnabled: boolPtr(false)},

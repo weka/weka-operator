@@ -21,6 +21,7 @@
 - [StartIoConditions](#startioconditions)
 - [WekaClusterSpecOverrides](#wekaclusterspecoverrides)
 - [CsiConfig](#csiconfig)
+- [CosiConfig](#cosiconfig)
 - [PVCConfig](#pvcconfig)
 - [RoleCoreIds](#rolecoreids)
 - [EncryptionConfig](#encryptionconfig)
@@ -104,6 +105,7 @@
 | gracefulDestroyDuration | metav1.Duration | During this period the cluster will not be destroyed (protection from accidental deletion)<br>Note: due to discrepancies in validation vs parsing, we use a Pattern instead of `Format=duration`. See<br>https://bugzilla.redhat.com/show_bug.cgi?id=2050332<br>https://github.com/kubernetes/apimachinery/issues/131<br>https://github.com/kubernetes/apiextensions-apiserver/issues/56 |
 | overrides | *WekaClusterSpecOverrides | Advanced override settings for cluster operations. Only use when explicitly instructed by Weka support. |
 | csiConfig | CsiConfig | Configuration for the Weka CSI Driver integration. Controls how the CSI driver discovers and connects to this cluster. |
+| cosiConfig | CosiConfig | Configuration of the weka-cosi driver (Tech Preview) for the cluster's S3 buckets. |
 | globalPVC | *PVCConfig | Reference to a PVC shared by all Weka containers. Use to persist container state on nodes lacking local NVMe storage. |
 | serviceAccountName | string | Name of the Kubernetes ServiceAccount for Weka container pods. Operator default is used if empty. |
 | roleCoreIds | RoleCoreIds | RoleCoreIds defines a list of CPU core IDs (as seen by the host) that should<br>be assigned to containers of the specific role when CpuPolicy is set to<br>"manual". If the slice for the given role is empty, core ids will not be<br>set for that role, and the manual policy will fail validation on pod start.<br>NOTE: The semantics are the same as for NodeSelector/Annotations structures –<br>a single list per role which will be copied to every container of that role.<br>Users are responsible to provide a set that makes sense for their topology.<br>Example:<br>roleCoreIds:<br>compute: [0,1,2,3]<br>drive:   [4,5,6,7]<br>will result in every compute container getting coreIds [0,1,2,3] and every<br>drive container getting [4,5,6,7]. |
@@ -377,6 +379,15 @@
 | endpointsSubnets | []string | CIDR subnets to filter which management IPs are advertised to the CSI driver. Leave empty to advertise all. |
 | csiGroup | string | CSI driver group name. Scopes CSI resources when multiple Weka clusters coexist in the same namespace. |
 | advanced | *AdvancedCsiConfig | Advanced CSI driver settings. Should not be changed unless explicitly instructed by Weka support. |
+
+---
+
+## CosiConfig
+
+| JSON Field | Type | Description |
+|------------|------|-------------|
+| cosiGroup | string | COSI driver group. Clusters with the same group share one driver, named <group>.cosi.weka.io,<br>run by the first of them. Each dot-separated part starts with a letter (the COSI sidecar checks<br>driver names as DNS-1035 labels). Default: <cluster name>.<namespace>, with "w" before a part<br>that starts with a digit. |
+| enforceTrustedHttps | bool | Verify the certificate of the WEKA management API. Leave false while the cluster uses WEKA's<br>default self-signed certificate, which no client can verify. |
 
 ---
 

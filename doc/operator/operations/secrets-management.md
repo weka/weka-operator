@@ -116,7 +116,7 @@ spec:
     name: my-admin
 ```
 
-- The Secret must have non-empty `username` and `password` keys. `username` must not be `admin` or one of the operator-managed usernames (operator, client, CSI). The password is applied byte for byte, including a trailing newline (common with `--from-file`), so create it with `--from-literal` or without the newline. A password containing a NUL byte is rejected. The Secret name must not be one the operator manages for this cluster (`weka-operator-<cluster-uid>`, `weka-client-<cluster-name>`, `weka-csi-<cluster-name>`).
+- The Secret must have non-empty `username` and `password` keys. `username` must not be `admin` or one of the operator-managed usernames (operator, client, CSI, COSI). The password is applied byte for byte, including a trailing newline (common with `--from-file`), so create it with `--from-literal` or without the newline. A password containing a NUL byte is rejected. The Secret name must not be one the operator manages for this cluster (`weka-operator-<cluster-uid>`, `weka-client-<cluster-name>`, `weka-csi-<cluster-name>`, `weka-cosi-<cluster-name>`).
 - The operator does not create `weka-cluster-<cluster-name>`; the user is created in WEKA with role `clusteradmin` from the referenced Secret. Until the Secret exists and is valid, cluster creation waits on this step.
 - `adminCredentialsSecretRef` is immutable: it cannot be added, removed or changed after the WekaCluster is created.
 - The Secret is owned by you: it has no owner reference and is not deleted with the WekaCluster.

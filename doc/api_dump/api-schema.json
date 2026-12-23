@@ -634,6 +634,16 @@
           "pointer": true
         },
         {
+          "name": "Cosi",
+          "jsonName": "cosi",
+          "type": {
+            "$ref": "#/definitions/CosiSpec"
+          },
+          "description": "Cosi configures the weka-cosi COSI driver deployment (Tech Preview).",
+          "optional": true,
+          "pointer": true
+        },
+        {
           "name": "Drivers",
           "jsonName": "drivers",
           "type": {
@@ -947,6 +957,46 @@
       ],
       "usedBy": [
         "WekaCluster"
+      ]
+    },
+    "CosiConfig": {
+      "kind": "struct",
+      "description": "CosiConfig configures the weka-cosi driver the operator deploys for this cluster (Tech Preview).\nUsed only when the operator is installed with cosi.installationEnabled and the cluster runs S3.",
+      "fields": [
+        {
+          "name": "CosiGroup",
+          "jsonName": "cosiGroup",
+          "type": "string",
+          "description": "COSI driver group. Clusters with the same group share one driver, named \u003cgroup\u003e.cosi.weka.io,\nrun by the first of them. Each dot-separated part starts with a letter (the COSI sidecar checks\ndriver names as DNS-1035 labels). Default: \u003ccluster name\u003e.\u003cnamespace\u003e, with \"w\" before a part\nthat starts with a digit.",
+          "optional": true
+        },
+        {
+          "name": "EnforceTrustedHttps",
+          "jsonName": "enforceTrustedHttps",
+          "type": "bool",
+          "description": "Verify the certificate of the WEKA management API. Leave false while the cluster uses WEKA's\ndefault self-signed certificate, which no client can verify.",
+          "optional": true
+        }
+      ],
+      "usedBy": [
+        "WekaCluster"
+      ]
+    },
+    "CosiSpec": {
+      "kind": "struct",
+      "description": "CosiSpec groups settings of the weka-cosi COSI driver deployment",
+      "fields": [
+        {
+          "name": "InstallationEnabled",
+          "jsonName": "installationEnabled",
+          "type": "bool",
+          "description": "InstallationEnabled controls whether the operator deploys weka-cosi for WekaClusters with S3. When\nunset, the operator's COSI_INSTALLATION_ENABLED setting (Helm cosi.installationEnabled) applies. It can\nonly turn COSI off: turning it on needs cosi.installationEnabled at install, which adds the driver's\nRBAC and images.",
+          "optional": true,
+          "pointer": true
+        }
+      ],
+      "usedBy": [
+        "WekaPolicy"
       ]
     },
     "CpuPolicy": {
@@ -5030,6 +5080,15 @@
             "$ref": "#/definitions/CsiConfig"
           },
           "description": "Configuration for the Weka CSI Driver integration. Controls how the CSI driver discovers and connects to this cluster.",
+          "optional": true
+        },
+        {
+          "name": "CosiConfig",
+          "jsonName": "cosiConfig",
+          "type": {
+            "$ref": "#/definitions/CosiConfig"
+          },
+          "description": "Configuration of the weka-cosi driver (Tech Preview) for the cluster's S3 buckets.",
           "optional": true
         },
         {

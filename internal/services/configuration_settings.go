@@ -45,6 +45,12 @@ type PodRotationSettings struct {
 	Enabled bool
 }
 
+// CosiSettings holds the operator-wide settings for the weka-cosi deployment.
+type CosiSettings struct {
+	// InstallationEnabled falls back to the operator's COSI_INSTALLATION_ENABLED when the policy leaves it unset.
+	InstallationEnabled bool
+}
+
 // CsiSettings holds the operator-wide settings for the embedded CSI deployment.
 //
 // Garbage collection is deliberately absent: it is already configurable per client through
@@ -118,6 +124,7 @@ type LeaderElectionSettings struct {
 type ConfigurationSettings struct {
 	Drivers     DriversSettings
 	Csi         CsiSettings
+	Cosi        CosiSettings
 	Scheduling  SchedulingSettings
 	PodRotation PodRotationSettings
 	// NodeAgent is the node-agent DaemonSet configuration.
@@ -133,6 +140,7 @@ func DefaultConfigurationSettings() ConfigurationSettings {
 		Drivers: DriversSettings{
 			ForceBuilderCli: false,
 		},
+		Cosi: CosiSettings{InstallationEnabled: config.Config.Cosi.Enabled},
 		Csi: CsiSettings{
 			InstallationEnabled:      config.Config.Csi.Enabled,
 			MetricsEnabled:           true,
@@ -212,6 +220,10 @@ func SettingsFromPayload(payload *weka.ConfigurationPayload) ConfigurationSettin
 
 	if payload.Drivers != nil && payload.Drivers.ForceBuilderCli != nil {
 		resolved.Drivers.ForceBuilderCli = *payload.Drivers.ForceBuilderCli
+	}
+
+	if payload.Cosi != nil && payload.Cosi.InstallationEnabled != nil {
+		resolved.Cosi.InstallationEnabled = *payload.Cosi.InstallationEnabled
 	}
 
 	if payload.Csi != nil {

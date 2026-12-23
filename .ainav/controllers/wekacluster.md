@@ -14,7 +14,7 @@ Containers, formation, credentials, upgrades, protocols, management access. Sour
 | `funcs_credentials.go`, `funcs_helpers.go` | Credentials, helpers |
 | `funcs_upgrade*.go`, `envoy_hotrestart.sh` | `handleImageUpgrade` (roll, envoy→forwarder `retireEnvoysForForwarder`) or `handlePodRotation`; `HandleSpecUpdates` |
 | `funcs_pod_rotation.go` | `podRotationEnabled`, `handlePodRotation`, `clearFinishedRotations`, `rotationContainers`; health gate = `operations.EvaluateClusterHealth` |
-| `funcs_nfs.go`, `funcs_s3.go` | NFS interface groups, S3 |
+| `funcs_nfs.go`, `funcs_s3.go`, `funcs_cosi.go` | NFS, S3, COSI |
 | `steps_post_cluster.go` | Post-creation steps, incl. `configureWekaHome` |
 | `steps_metrics.go`, `steps_deletion.go` | Metrics, deletion |
 | `funcs_management_proxy.go`, `funcs_management_service.go` | Proxy resources and endpoint selection |

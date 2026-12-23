@@ -127,6 +127,18 @@ spec:
                             - message: must be at least 2m
                               rule: duration(self) >= duration('2m')
                         type: object
+                      cosi:
+                        description: Cosi configures the weka-cosi COSI driver deployment
+                          (Tech Preview).
+                        properties:
+                          installationEnabled:
+                            description: |-
+                              InstallationEnabled controls whether the operator deploys weka-cosi for WekaClusters with S3. When
+                              unset, the operator's COSI_INSTALLATION_ENABLED setting (Helm cosi.installationEnabled) applies. It can
+                              only turn COSI off: turning it on needs cosi.installationEnabled at install, which adds the driver's
+                              RBAC and images.
+                            type: boolean
+                        type: object
                       csi:
                         description: Csi configures the embedded CSI deployment.
                         properties:

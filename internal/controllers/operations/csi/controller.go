@@ -3,7 +3,6 @@ package csi
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -15,11 +14,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/klog/v2"
 
 	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
+	"github.com/weka/weka-operator/internal/services/kubernetes"
 	util2 "github.com/weka/weka-operator/pkg/util"
 )
 
@@ -112,43 +111,14 @@ func GetCsiControllerDeploymentHash(csiGroupName string, wekaClient *weka.WekaCl
 	return util2.HashStruct(spec)
 }
 
-// controllerTolerations lets the controller leave a node that goes NotReady after evictionSeconds. The taint
-// manager takes the first toleration in list order that matches a NoExecute taint, so the not-ready and
-// unreachable entries lead the list, ahead of any keyless operator: Exists (clientsTolerateAll's, or the
-// user's) that has no limit. A toleration the user supplies for one of those keys that matches its NoExecute
-// taint is the entry used for it, so their tolerationSeconds wins; one that cannot match it (an Equal
-// toleration with a value, or NoSchedule only) is left in the list and ours still applies.
+// controllerTolerations are the client's and csiConfig.advanced controller tolerations, behind the
+// evicting not-ready/unreachable ones (see kubernetes.EvictingTolerations).
 func controllerTolerations(wekaClient *weka.WekaClient, scheduling services.SchedulingSettings) []corev1.Toleration {
 	user := util.ExpandTolerations(nil, wekaClient.Spec.Tolerations, wekaClient.Spec.RawTolerations)
 	if wekaClient.Spec.CsiConfig != nil && wekaClient.Spec.CsiConfig.Advanced != nil {
 		user = append(user, wekaClient.Spec.CsiConfig.Advanced.ControllerTolerations...)
 	}
-
-	seconds := evictionSeconds
-	var tolerations []corev1.Toleration
-	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
-		taint := &corev1.Taint{Key: key, Effect: corev1.TaintEffectNoExecute}
-		i := slices.IndexFunc(user, func(t corev1.Toleration) bool {
-			return t.Key == key && t.ToleratesTaint(klog.Background(), taint, false)
-		})
-		if i >= 0 {
-			tolerations = append(tolerations, user[i])
-			user = slices.Delete(slices.Clone(user), i, i+1)
-			continue
-		}
-		tolerations = append(tolerations, corev1.Toleration{
-			Key:               key,
-			Operator:          corev1.TolerationOpExists,
-			Effect:            corev1.TaintEffectNoExecute,
-			TolerationSeconds: &seconds,
-		})
-	}
-	// the flag's Exists goes before the user's other tolerations, so a finite NoExecute one of theirs cannot evict
-	if scheduling.ClientsTolerateAll {
-		tolerations = append(tolerations, corev1.Toleration{Operator: corev1.TolerationOpExists})
-	}
-	tolerations = append(tolerations, user...)
-	return util.DedupeTolerations(tolerations)
+	return kubernetes.EvictingTolerations(user, scheduling.ClientsTolerateAll)
 }
 
 func GetCSIControllerName(csiGroupName string) string {

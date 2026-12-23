@@ -34,6 +34,7 @@ const (
 	ActionEnsureCatalogCluster     = "EnsureCatalogCluster"
 	ActionDestroyCatalogCluster    = "DestroyCatalogCluster"
 	ActionEnsureCatalogConfig      = "EnsureCatalogConfig"
+	ActionDeployCosi               = "DeployCosi"
 )
 
 // ActionValidateClientVersion is used by wekaclient reconciliation.
