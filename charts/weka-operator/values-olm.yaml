@@ -17,7 +17,9 @@ csi:
   registrarImage: registry.redhat.io/openshift4/ose-csi-node-driver-registrar-rhel9:v4.20
   livenessProbeImage: registry.redhat.io/openshift4/ose-csi-livenessprobe-rhel9:v4.20
 
-# The COSI driver is not deployed yet and its image is not certified; keep it out of relatedImages.
+# COSI (Tech Preview) is off in OLM bundles: its driver and sidecar images are not certified; keep them out of relatedImages.
 cosi:
+  installationEnabled: false
   image:
     repository: ""
+  sidecarImage: ""

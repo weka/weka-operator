@@ -63,4 +63,15 @@ const (
 	// CondLicenseApplied records which version of the license Secret was last applied to WEKA;
 	// its message holds the Secret's UID/resourceVersion.
 	CondLicenseApplied = "LicenseApplied"
+
+	// CondCosiDriverDeployed is set while the operator manages the weka-cosi driver of the cluster;
+	// its reason is CosiDriverDeploying, CosiDriverDeployed, CosiCrdsMissing (never deployed: nothing
+	// created), CosiCrdsRemoved (CRDs gone after a deployment started: objects may exist) or
+	// CosiBucketsInUse (the cluster is being deleted and waits for the COSI Buckets that use it).
+	CondCosiDriverDeployed    = "CosiDriverDeployed"
+	ReasonCosiDriverDeploying = "CosiDriverDeploying"
+	ReasonCosiDriverDeployed  = "CosiDriverDeployed"
+	ReasonCosiCrdsMissing     = "CosiCrdsMissing"
+	ReasonCosiCrdsRemoved     = "CosiCrdsRemoved"
+	ReasonCosiBucketsInUse    = "CosiBucketsInUse"
 )

@@ -16,17 +16,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/weka/weka-operator/internal/cosi/clustersecret"
 	"github.com/weka/weka-operator/internal/cosi/weka"
 )
 
-// Class parameters that select a cluster Secret instead of the default one.
-const (
-	paramSecretName      = "secretName"
-	paramSecretNamespace = "secretNamespace"
-)
-
 // IsParam reports whether k is a class parameter that selects the cluster Secret.
-func IsParam(k string) bool { return k == paramSecretName || k == paramSecretNamespace }
+func IsParam(k string) bool {
+	return k == clustersecret.ParamSecretName || k == clustersecret.ParamSecretNamespace
+}
 
 // Cluster is one WEKA cluster the driver can provision on.
 type Cluster struct {
@@ -94,14 +91,14 @@ func (c *Cache) Get(ctx context.Context, params map[string]string) (*Cluster, er
 }
 
 func (c *Cache) secretRef(params map[string]string) (types.NamespacedName, error) {
-	name, ns := params[paramSecretName], params[paramSecretNamespace]
+	name, ns := params[clustersecret.ParamSecretName], params[clustersecret.ParamSecretNamespace]
 	if name == "" {
 		if ns != "" {
-			return types.NamespacedName{}, status.Errorf(codes.InvalidArgument, "%s needs %s", paramSecretNamespace, paramSecretName)
+			return types.NamespacedName{}, status.Errorf(codes.InvalidArgument, "%s needs %s", clustersecret.ParamSecretNamespace, clustersecret.ParamSecretName)
 		}
 		if c.defaultSecret == "" {
 			return types.NamespacedName{}, status.Errorf(codes.InvalidArgument,
-				"no WEKA cluster secret: set the %s class parameter or install the driver with a default secret", paramSecretName)
+				"no WEKA cluster secret: set the %s class parameter or install the driver with a default secret", clustersecret.ParamSecretName)
 		}
 		name = c.defaultSecret
 		if n, nm, ok := strings.Cut(name, "/"); ok {
@@ -116,28 +113,28 @@ func (c *Cache) secretRef(params map[string]string) (types.NamespacedName, error
 
 func connect(ctx context.Context, ref types.NamespacedName, s *corev1.Secret) (*Cluster, error) {
 	get := func(k string) string { return strings.TrimSpace(string(s.Data[k])) }
-	ca := s.Data["caCertificate"]
+	ca := s.Data[clustersecret.CACertificate]
 	var endpoints []string
-	for _, ep := range strings.Split(get("endpoints"), ",") {
+	for _, ep := range strings.Split(get(clustersecret.Endpoints), ",") {
 		if ep = strings.TrimSpace(ep); ep != "" {
 			endpoints = append(endpoints, ep)
 		}
 	}
 	cfg := weka.Config{
-		Username:     get("username"),
-		Password:     string(s.Data["password"]),
-		Organization: get("organization"),
+		Username:     get(clustersecret.Username),
+		Password:     string(s.Data[clustersecret.Password]),
+		Organization: get(clustersecret.Organization),
 		Endpoints:    endpoints,
-		Scheme:       get("scheme"),
+		Scheme:       get(clustersecret.Scheme),
 		CACert:       ca,
 		// The cluster secret opts in with allowInsecureHttps: "true".
-		InsecureSkipVerify: get("allowInsecureHttps") == "true",
+		InsecureSkipVerify: get(clustersecret.AllowInsecureHttps) == "true",
 	}
 	client, err := weka.New(cfg)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "WEKA cluster secret %s: %v", ref, err)
 	}
-	s3Endpoint := get("s3Endpoint")
+	s3Endpoint := get(clustersecret.S3Endpoint)
 	if s3Endpoint == "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "WEKA cluster secret %s: s3Endpoint is required", ref)
 	}

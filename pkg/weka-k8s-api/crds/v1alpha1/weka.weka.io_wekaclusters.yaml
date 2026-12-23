@@ -173,6 +173,25 @@ spec:
                         type: integer
                     type: object
                 type: object
+              cosiConfig:
+                description: Configuration of the weka-cosi driver (Tech Preview)
+                  for the cluster's S3 buckets.
+                properties:
+                  cosiGroup:
+                    description: |-
+                      COSI driver group. Clusters with the same group share one driver, named <group>.cosi.weka.io,
+                      run by the first of them. Each dot-separated part starts with a letter (the COSI sidecar checks
+                      driver names as DNS-1035 labels). Default: <cluster name>.<namespace>, with "w" before a part
+                      that starts with a digit.
+                    maxLength: 40
+                    pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?(\.[a-z]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  enforceTrustedHttps:
+                    description: |-
+                      Verify the certificate of the WEKA management API. Leave false while the cluster uses WEKA's
+                      default self-signed certificate, which no client can verify.
+                    type: boolean
+                type: object
               cpuPolicy:
                 default: auto
                 description: |-

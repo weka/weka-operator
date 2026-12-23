@@ -66,6 +66,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | builderImages | object | `{"default":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu22-v1","nixos":{"gcc15":"quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"},"ubuntu24":"quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24-v1"}` | Driver builder images. `default` is the Ubuntu 22 builder, `ubuntu24` is used for Ubuntu 24 nodes, and `nixos` holds NixOS builders keyed by the gcc major of the NixOS kernel they are built for (a node's OS is reported by discovery as "nixos-gcc<major>"). |
 | cosi.image.repository | string | `"quay.io/weka.io/weka-cosi"` | COSI driver image repository. Empty: COSI_IMAGE is not set. |
 | cosi.image.tag | string | the chart version | COSI driver image tag. Override only. |
+| cosi.sidecarImage | string | `"gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:v0.3.0-rc1"` | Upstream COSI objectstorage-sidecar image, run next to the driver. Empty: COSI_SIDECAR_IMAGE is not set. |
 | envoyImage | string | `"docker.io/envoyproxy/envoy:v1.31-latest"` | Management proxy (envoy) image. |
 | image.repository | string | `"quay.io/weka.io/weka-operator"` | Operator image repository. |
 | image.tag | string | the chart version | Operator image tag. Override only. |
@@ -106,6 +107,13 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | hugepagesQlcRatio | int | `6000` | Hugepages capacity ratio for QLC drives, see `hugepagesTlcRatio`. |
 | hugepagesTlcRatio | int | `1000` | Hugepages capacity ratio for TLC drives, used for compute containers. Hugepages are allocated from raw drive capacity: clusterHugepages = tlcCapacityGiB / hugepagesTlcRatio + qlcCapacityGiB / hugepagesQlcRatio. TLC drives require more hugepages per GiB than QLC drives. |
 | hugepagesUpdate | object | `{"compute":false,"drive":false}` | Hugepages update propagation to existing compute/drive containers. User-set hugepages values (spec.dynamicTemplate.computeHugepages / driveHugepages) are always propagated to existing containers regardless of these flags. `compute` and `drive` control auto-calculation from cluster capacity for containers where no explicit value is set in the spec. S3/NFS/DataServices hugepages are always propagated using per-role defaults unless overridden in the spec. |
+
+### COSI
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| cosi.classCreationDisabled | bool | `false` | Do not create the default BucketClass and BucketAccessClass (`weka-<group>`) of each cluster. |
+| cosi.installationEnabled | bool | `false` | Tech Preview. Deploy the weka-cosi COSI driver for every WekaCluster with S3, and its RBAC. Needs the COSI CRDs (objectstorage.k8s.io/v1alpha2), which the operator does not install. The RBAC grants cluster-wide Secret access (the sidecar writes application Secrets in any namespace), so it is not limited by rbac.namespaces. |
 
 ### CSI
 

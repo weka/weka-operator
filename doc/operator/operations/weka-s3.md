@@ -40,3 +40,6 @@ http://<s3-service-ip>:<port>
 ```
 
 The port is typically 37300 by default, but may be configured differently depending on your deployment.
+
+Applications can also get buckets and scoped S3 keys declaratively through COSI (`BucketClaim`,
+`BucketAccess`): see `cosi-driver.md`.
