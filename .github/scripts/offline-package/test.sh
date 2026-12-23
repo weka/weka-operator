@@ -51,6 +51,7 @@ test_image_refs() {
   local want
   want="$(printf '%s\n' \
     quay.io/weka.io/weka-operator:v1.17.3 \
+    quay.io/weka.io/weka-cosi:v1.17.3 \
     quay.io/brancz/kube-rbac-proxy:v0.21.0 \
     quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2 \
     registry.k8s.io/sig-storage/csi-provisioner:v5.3.0 \
@@ -88,6 +89,7 @@ test_values_offline() {
   values_offline "$TD/values.yaml" >"$out"
 
   assert_out __REGISTRY__/weka.io/weka-operator yq '.image.repository' "$out"
+  assert_out __REGISTRY__/weka.io/weka-cosi yq '.cosi.image.repository' "$out"
   assert_out "$builder" yq '.builderImages.nixos.gcc15' "$out"
   assert_out null yq '.ocpCompatibility' "$out"
   assert_out null yq '.note' "$out"
