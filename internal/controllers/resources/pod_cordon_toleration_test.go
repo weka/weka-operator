@@ -14,22 +14,23 @@ import (
 
 // TestCordonToleration pins which modes may run on a cordoned node once the configuration policy opts
 // in: the client and the node-local pods it depends on, so a node cordoned pending validation can still
-// pass a storage health check; never backends. With the setting off no mode tolerates it. Both settings
+// pass a storage health check; never backends. With the setting off only discovery tolerates it. Both settings
 // of the skip* flags are covered because neither may switch the cordon toleration off — a deployment
 // running with skipClientNoScheduleToleration still needs it once opted in.
 func TestCordonToleration(t *testing.T) {
 	cases := []struct {
 		name string
 		mode string
-		// wantOptedIn is the expectation with scheduling.tolerateCordon enabled; with it disabled no
-		// mode tolerates the cordon.
+		// wantOptedIn is the expectation with scheduling.tolerateCordon enabled; with it disabled only
+		// the always modes tolerate the cordon.
 		wantOptedIn bool
+		always      bool
 	}{
 		{name: "client", mode: weka.WekaContainerModeClient, wantOptedIn: true},
 		{name: "drivers-loader", mode: weka.WekaContainerModeDriversLoader, wantOptedIn: true},
 		{name: "drivers-dist", mode: weka.WekaContainerModeDriversDist, wantOptedIn: true},
 		{name: "drivers-builder", mode: weka.WekaContainerModeDriversBuilder, wantOptedIn: true},
-		{name: "discovery", mode: weka.WekaContainerModeDiscovery, wantOptedIn: true},
+		{name: "discovery", mode: weka.WekaContainerModeDiscovery, wantOptedIn: true, always: true},
 		{name: "adhoc-op", mode: weka.WekaContainerModeAdhocOp, wantOptedIn: true},
 		{name: "adhoc-op-with-container", mode: weka.WekaContainerModeAdhocOpWC, wantOptedIn: true},
 		{name: "drive", mode: weka.WekaContainerModeDrive, wantOptedIn: false},
@@ -50,7 +51,7 @@ func TestCordonToleration(t *testing.T) {
 						config.Config.SkipAuxNoScheduleToleration = origAux
 					}()
 
-					want := tolerateCordon && tc.wantOptedIn
+					want := tc.always || (tolerateCordon && tc.wantOptedIn)
 					container := &weka.WekaContainer{Spec: weka.WekaContainerSpec{Mode: tc.mode}}
 					scheduling := services.SchedulingSettings{TolerateCordon: tolerateCordon}
 					if got := ToleratesCordon(container, scheduling); got != want {
@@ -259,7 +260,7 @@ func TestClientsTolerateAll(t *testing.T) {
 		{"feature-flags", pod(weka.WekaContainerModeAdhocOpWC, weka.InstructionTypeFeatureFlagsUpdate), true, true},
 		{"ensure-nics", pod(weka.WekaContainerModeAdhocOpWC, weka.InstructionTypeEnsureNICs), true, true},
 		{"sign-drives", pod(weka.WekaContainerModeAdhocOp, weka.InstructionTypeSignDrives), false, false},
-		{"force-resign-drives", pod(weka.WekaContainerModeAdhocOp, weka.InstructionTypeForceResignDrives), false, false},
+		{"force-resign-drives", pod(weka.WekaContainerModeAdhocOp, weka.InstructionTypeForceResignDrives), false, true},
 		{"discover-drives", pod(weka.WekaContainerModeAdhocOp, weka.InstructionTypeDiscoverDrives), false, false},
 		{"kernelize", pod(weka.WekaContainerModeAdhocOp, weka.InstructionTypeKernelize), false, false},
 		{"drive", pod(weka.WekaContainerModeDrive, ""), false, false},
@@ -291,6 +292,28 @@ func TestTolerateCordonStillCoversBackendAdhocOps(t *testing.T) {
 	}
 	if ToleratesCordon(c, services.SchedulingSettings{ClientsTolerateAll: true}) {
 		t.Error("clientsTolerateAll covers the cordon for a backend adhoc op")
+	}
+}
+
+// TestForceResignToleratesCordonByDefault pins that teardown is not held by a cordon: with no policy
+// flag, force-resign gets the cordon toleration (so a cluster on cordoned nodes can be deleted), while
+// the other backend adhoc ops stay off cordoned nodes.
+func TestForceResignToleratesCordonByDefault(t *testing.T) {
+	for instr, want := range map[weka.InstructionType]bool{
+		weka.InstructionTypeForceResignDrives: true,
+		weka.InstructionTypeSignDrives:        false,
+		weka.InstructionTypeDiscoverDrives:    false,
+		weka.InstructionTypeKernelize:         false,
+	} {
+		c := &weka.WekaContainer{Spec: weka.WekaContainerSpec{
+			Mode: weka.WekaContainerModeAdhocOp, Instructions: &weka.Instructions{Type: instr},
+		}}
+		if got := ToleratesCordon(c, services.SchedulingSettings{}); got != want {
+			t.Errorf("%s: ToleratesCordon = %v, want %v", instr, got, want)
+		}
+		if got := tolerationsCoverCordon(GetWekaPodTolerations(c, services.SchedulingSettings{})); got != want {
+			t.Errorf("%s: pod tolerations cover cordon = %v, want %v", instr, got, want)
+		}
 	}
 }
 

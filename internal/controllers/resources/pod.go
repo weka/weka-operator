@@ -1065,7 +1065,8 @@ func getUnhealthyTolerations() []corev1.Toleration {
 // kernel/architecture nodeSelector matches, so once every node carrying a kernel is cordoned there is
 // no host left to build that kernel's drivers on and every client on those nodes waits forever.
 // Backends are deliberately absent — they keep being held off a cordoned node.
-// Opt-in through the configuration policy's scheduling.tolerateCordon; off, none of these tolerate it.
+// Opt-in through the configuration policy's scheduling.tolerateCordon; off, none of these tolerate it
+// (force-resign and discovery excepted, see ToleratesCordon).
 var cordonTolerantModes = []string{
 	weka.WekaContainerModeClient,
 	weka.WekaContainerModeDriversLoader,
@@ -1126,7 +1127,20 @@ func WithoutCordonTolerations(tolerations []corev1.Toleration) []corev1.Tolerati
 // tolerations back would let two things that are not an opt-in decide: the keyless NoSchedule expansion
 // client and aux modes carry, and the user's own tolerations copied onto the container — the latter
 // placing backends on cordoned nodes, which cordonTolerantModes exists to prevent.
+//
+// Two modes tolerate it regardless of the policy. Force-resign is teardown (a drive container's deletion,
+// or an explicit manual operation), and a cordoned node must not block deleting a cluster that lives on it.
+// Discovery is a short inspection; without it, anything needing node info on a node that rebooted while
+// cordoned (force-resign and other teardown steps included) would wait for it forever. On Google COS it may
+// also set up hugepages and reboot a node that has none, which a node that ran WEKA pods already has.
 func ToleratesCordon(container *weka.WekaContainer, scheduling services.SchedulingSettings) bool {
+	if container.Spec.Mode == weka.WekaContainerModeDiscovery {
+		return true
+	}
+	if container.Spec.Mode == weka.WekaContainerModeAdhocOp && container.Spec.Instructions != nil &&
+		container.Spec.Instructions.Type == weka.InstructionTypeForceResignDrives {
+		return true
+	}
 	return (scheduling.TolerateCordon || (scheduling.ClientsTolerateAll && !isBackendAdhocOp(container))) &&
 		slices.Contains(cordonTolerantModes, container.Spec.Mode)
 }

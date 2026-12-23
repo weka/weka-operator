@@ -74,8 +74,12 @@ policy sets `clientsTolerateAll` or the deprecated `tolerateCordon`, for `client
 `drivers-dist`, `drivers-builder`, `discovery`, `adhoc-op` and `adhoc-op-with-container`. Cordon is
 special: a cordon toleration you write yourself is removed, and the keyless entries of layer 2 do not count
 as one for the operator's own placement decisions. Backends are never placed on a cordoned node. The adhoc
-ops that run on backends (sign drives, force-resign drives, discover drives, ssdproxy kernelize) get it only
-from the deprecated `tolerateCordon`, not from `clientsTolerateAll`.
+ops that run on backends (sign drives, discover drives, ssdproxy kernelize) get it only from the deprecated
+`tolerateCordon`, not from `clientsTolerateAll`. Force-resign drives always gets it, with no policy setting:
+it is teardown, and a cordoned node must not block deleting a drive container or a cluster. `discovery`
+also always gets it: it is a short inspection, and without it anything needing node info on a node that
+rebooted while cordoned (force-resign and other teardown steps included) would wait for it forever. On Google
+COS it may also set up hugepages and reboot a node that has none; a node that ran WEKA pods already has them.
 
 **4. `operator: Exists`**, added with `clientsTolerateAll` to the same modes as layer 3, except the
 adhoc ops that run on backends (sign drives, force-resign drives, discover drives, ssdproxy kernelize).
@@ -96,12 +100,13 @@ drive, compute, s3, nfs,…      ✔        –         –        –      Weka
 ssdproxy                       ✔        –         –        –      WekaCluster
 client                         ✔        ✔         ✔        ✔      WekaClient
 drivers-loader                 ✔        ✔         ✔        ✔      the container it loads for
-discovery                      ✔        ✔         ✔        ✔      the container that needed it
+discovery                      ✔        ✔       always     ✔      the container that needed it
 drivers-builder, drivers-dist  ✔        –         ✔        ✔      drivers WekaPolicy
 adhoc: umount                  ✔        ✔         ✔        ✔      + always operator: Exists
 adhoc: ensure-nics, feat-flags ✔        ✔         ✔        ✔      WekaPolicy / cluster / container
-adhoc: sign/resign/discover
+adhoc: sign/discover
        drives, kernelize       ✔        ✔         ✔        –      WekaPolicy / WekaCluster
+adhoc: force-resign drives     ✔        ✔        always    –      WekaPolicy / WekaCluster
 
 * only with clientsTolerateAll (cordon also with tolerateCordon)
 ```
