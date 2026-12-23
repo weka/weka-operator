@@ -2199,7 +2199,7 @@ func parseUpgradePhase(payload []byte) (string, error) {
 }
 
 // DataservPreparedForUpgrade reports whether the data-services tasks WEKA aborts for an upgrade have all ended.
-// It stays false when no upgrade phase was opened. WEKA has the call since 4.3.2, like DataservPhase.
+// It stays false when no upgrade phase was opened.
 func (c *CliWekaService) DataservPreparedForUpgrade(ctx context.Context) (prepared bool, reason string, err error) {
 	var resp struct {
 		Prepared bool   `json:"prepared"`
