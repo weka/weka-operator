@@ -40,10 +40,12 @@ readonly HOSTED_REF_RE="(?<![A-Za-z0-9._/])($HOSTED_HOST_RE/[A-Za-z0-9._/-]+(?:$
 # Output: only the image values, with the registry host replaced, e.g.
 #   {"kubeProxyImage": "__REGISTRY__/brancz/kube-rbac-proxy:v0.21.0",
 #    "image": {"repository": "__REGISTRY__/weka.io/weka-operator"}}
-# The operator repository has no tag in values.yaml, so it is added by path.
+# The operator and COSI driver repositories have no tag in values.yaml, so they are added by path.
 readonly VALUES_OFFLINE_JQ='
 . as $d
-| reduce (paths(type == "string" and test($re)), ["image", "repository"]) as $p
+| reduce (paths(type == "string" and test($re)),
+    (["image", "repository"], ["cosi", "image", "repository"]
+      | select(. as $p | $d | getpath($p) | type == "string"))) as $p
     ({}; setpath($p; $d | getpath($p) | sub("^[^/]+"; $placeholder)))
 '
 
@@ -88,14 +90,17 @@ check_version() {
 }
 
 # image_refs VALUES_FILE VERSION: every image the chart uses, once: the operator image
-# (image.repository + v<VERSION>; its tag is empty in values.yaml) and every value shaped like
+# and the COSI driver image (image.repository / cosi.image.repository + v<VERSION>; their tags are
+# empty in values.yaml) and every value shaped like
 # <registry host>/<path>:<tag>.
 image_refs() {
-  local values_file="$1" version="$2" repo
+  local values_file="$1" version="$2" repo cosi_repo
   repo="$(yq '.image.repository' "$values_file")"
+  cosi_repo="$(yq '.cosi.image.repository // ""' "$values_file")"
 
   {
     printf '%s:v%s\n' "$repo" "$version"
+    [[ -z "$cosi_repo" ]] || printf '%s:v%s\n' "$cosi_repo" "$version"
     yq -o=json '.' "$values_file" \
       | jq -r --arg re "$IMAGE_RE" '.. | select(type == "string" and test($re))'
   } | awk '!seen[$0]++'
