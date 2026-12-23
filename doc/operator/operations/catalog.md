@@ -88,6 +88,11 @@ spec:
 ```
 The operator turns catalog-wide indexing off: no filesystem is ingested, and the catalog and its data are kept. Set it back to false to resume; per-filesystem flags are unchanged.
 
+## Image upgrade
+During a rolling image upgrade WEKA aborts a running ingest and starts no new one until the upgrade ends; indexing then resumes by itself, on its normal schedule rather than immediately, and the next ingest covers the changes. To let a long ingest finish, wait for it before changing `image`. Changes in `spec.catalog` are applied after the upgrade, except `pauseIngestion: true`.
+
+Before restarting the data-services containers, the operator waits until WEKA has ended the aborted tasks (`WaitingForDataServices` event, naming the task). With `upgradeAllAtOnce` it skips this preparation, so a running ingest is not aborted first.
+
 ## Disable
 Disabling destroys the catalog and deletes all its data:
 ```yaml

@@ -1,11 +1,13 @@
 package wekacluster
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/weka/go-steps-engine/lifecycle"
 	"github.com/weka/go-steps-engine/throttling"
@@ -16,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -26,7 +29,10 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/pkg/domain"
 	"github.com/weka/weka-operator/internal/services"
+	"github.com/weka/weka-operator/internal/services/discovery"
+	"github.com/weka/weka-operator/internal/services/exec"
 	"github.com/weka/weka-operator/pkg/util"
+	"github.com/weka/weka-operator/pkg/util/podexec"
 )
 
 // fakeManagerWithClient, unlike fakeManagerNilClient (funcs_fd_planning_test.go), returns a real fake
@@ -41,6 +47,9 @@ type fakeManagerWithClient struct {
 func (f fakeManagerWithClient) GetClient() client.Client { return f.c }
 
 func (f fakeManagerWithClient) GetScheme() *runtime.Scheme { return f.c.Scheme() }
+
+// GetConfig returns an unparsable host, so version discovery fails without a network call.
+func (f fakeManagerWithClient) GetConfig() *rest.Config { return &rest.Config{Host: "%"} }
 
 func (f fakeManagerWithClient) GetAPIReader() client.Reader {
 	if f.reader != nil {
@@ -756,6 +765,96 @@ func TestHandleUpgrade_AllAtOnceWaitsForPods(t *testing.T) {
 	}
 	if got.Status.LastAppliedImage != "old" {
 		t.Errorf("cluster lastAppliedImage = %q, want old", got.Status.LastAppliedImage)
+	}
+}
+
+type upgradeExec struct {
+	*recordingExec
+	prepared    string
+	preparedErr error
+}
+
+func (e upgradeExec) ExecNamed(_ context.Context, _ string, cmd []string) (stdout, stderr bytes.Buffer, err error) {
+	switch command := strings.Join(cmd, " "); {
+	case strings.Contains(command, "has_dataserv_finished_preparing_for_upgrade"):
+		stdout.WriteString(e.prepared)
+		err = e.preparedErr
+	case strings.Contains(command, "status --json"):
+		stdout.WriteString(`{"status":"OK","stripe_data_drives":3,"upgrade_info":{"upgrade_phase":"DATA_SERVICE_UPGRADE"}}`)
+	}
+	return stdout, stderr, err
+}
+
+type upgradeExecService struct {
+	exec.ExecService
+	executor upgradeExec
+}
+
+func (s upgradeExecService) GetExecutor(context.Context, *weka.WekaContainer) (podexec.Exec, error) {
+	return s.executor, nil
+}
+
+func (s upgradeExecService) GetExecutorWithTimeout(context.Context, *weka.WekaContainer, *time.Duration) (podexec.Exec, error) {
+	return s.executor, nil
+}
+
+type ownedContainersService struct {
+	services.WekaClusterService
+	containers []*weka.WekaContainer
+}
+
+func (s ownedContainersService) GetOwnedContainers(_ context.Context, mode string) ([]*weka.WekaContainer, error) {
+	return discovery.SelectContainersByRole(s.containers, mode), nil
+}
+
+func TestHandleUpgrade_DataServicesRollWaitsForPreparation(t *testing.T) {
+	tests := []struct {
+		name      string
+		executor  upgradeExec
+		want      outcome
+		wantErr   string
+		wantImage string
+		wantEvent bool
+	}{
+		{"rolls once prepared", upgradeExec{prepared: `{"prepared":true,"reason":null}`}, outcomeWait, "starting upgrade of container", "new", false},
+		{"waits for an aborting task", upgradeExec{prepared: `{"prepared":false,"reason":"Task still not aborted"}`}, outcomeWait, "Task still not aborted", "old", true},
+		{"fails when the check fails", upgradeExec{preparedErr: errors.New("exec failed")}, outcomeFail, "exec failed", "old", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := catalogTestCluster("new", true, true)
+			cluster.Status.LastAppliedImage = "old"
+
+			var containers []*weka.WekaContainer
+			for mode, image := range map[string]string{
+				weka.WekaContainerModeDrive:        "new",
+				weka.WekaContainerModeCompute:      "new",
+				weka.WekaContainerModeDataServices: "old",
+			} {
+				c := operationalContainer(mode, 0)
+				c.Namespace = "default"
+				c.Spec.Mode = mode
+				c.Spec.Image = image
+				c.Status.LastAppliedImage = image
+				containers = append(containers, c)
+			}
+
+			r := newUpgradeLoop(t, cluster, containers)
+			recorder := events.NewFakeRecorder(32)
+			r.Recorder = recorder
+			r.ExecService = upgradeExecService{executor: tc.executor}
+			r.clusterService = ownedContainersService{containers: containers}
+
+			requireOutcome(t, r.handleUpgrade(context.Background()), tc.want, tc.wantErr)
+
+			if got := getRotationContainer(t, r, weka.WekaContainerModeDataServices); got.Spec.Image != tc.wantImage {
+				t.Errorf("data-services image = %q, want %q", got.Spec.Image, tc.wantImage)
+			}
+			recorded := strings.Join(drainEvents(recorder), "\n")
+			if got := strings.Contains(recorded, "WaitingForDataServices"); got != tc.wantEvent {
+				t.Errorf("wait event recorded = %v, want %v; events:\n%s", got, tc.wantEvent, recorded)
+			}
+		})
 	}
 }
 

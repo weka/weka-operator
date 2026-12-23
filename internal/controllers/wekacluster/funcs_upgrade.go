@@ -875,7 +875,7 @@ func (r *wekaClusterReconcilerLoop) handleImageUpgrade(ctx context.Context) erro
 			}
 		}
 		if prepareForUpgrade {
-			err = r.prepareForUpgradeDataServices(ctx, dataServicesContainers, targetVersion)
+			err = r.prepareForUpgradeDataServices(ctx, wekaService, dataServicesContainers, targetVersion)
 			if err != nil {
 				return err
 			}
@@ -1062,9 +1062,23 @@ func (r *wekaClusterReconcilerLoop) prepareForUpgradeFrontend(ctx context.Contex
 		"FrontendPhase", targetVersion)
 }
 
-func (r *wekaClusterReconcilerLoop) prepareForUpgradeDataServices(ctx context.Context, containers []*weka.WekaContainer, targetVersion string) error {
-	return r.prepareUpgradePhase(ctx, "prepareForUpgradeDataServices", containers, "dataserv", "wekaauthcli debug jrpc upgrade_phase_finish",
+func (r *wekaClusterReconcilerLoop) prepareForUpgradeDataServices(ctx context.Context, wekaService services.WekaService, containers []*weka.WekaContainer, targetVersion string) error {
+	err := r.prepareUpgradePhase(ctx, "prepareForUpgradeDataServices", containers, "dataserv", "wekaauthcli debug jrpc upgrade_phase_finish",
 		"DataservPhase", targetVersion)
+	if err != nil {
+		return err
+	}
+
+	prepared, reason, err := wekaService.DataservPreparedForUpgrade(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to check that data-services are prepared for upgrade")
+	}
+	if !prepared {
+		msg := "Data-services are not prepared for upgrade: " + reason
+		_ = r.RecordEventThrottled("", "WaitingForDataServices", consts.ActionUpgrade, msg, time.Minute) //nolint:errcheck // best-effort event
+		return lifecycle.NewWaitError(errors.New(msg))
+	}
+	return nil
 }
 
 // prepareUpgradePhase opens the upgrade phase matching phaseKeyword unless it is already open.
