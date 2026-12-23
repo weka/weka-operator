@@ -811,6 +811,16 @@ csi:
           cpu: 8m
           memory: 52Mi
 
+cosi:
+  image:
+    # -- COSI driver image repository. Empty: COSI_IMAGE is not set.
+    # @section -- Images
+    repository: quay.io/weka.io/weka-cosi
+    # -- COSI driver image tag. Override only.
+    # @default -- the chart version
+    # @section -- Images
+    tag: ""
+
 # -- Admission control master switch. When true, installs the VWC with
 # failurePolicy=Fail; every operator restart briefly blocks WekaCluster/WekaClient
 # writes. Per-object bypass: set the

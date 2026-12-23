@@ -389,6 +389,7 @@ var Config struct {
 
 	BuilderImages          BuilderImagesConfig
 	Csi                    EmbeddedCsiSettings
+	CosiImage              string
 	SyslogPackage          string
 	Proxy                  string
 	PriorityClasses        PriorityClasses
@@ -719,6 +720,7 @@ func ConfigureEnv(ctx context.Context) {
 	Config.Csi.AllowMountOptionOverrides = getBoolEnvOrDefault("CSI_ALLOW_MOUNT_OPTION_OVERRIDES", false)
 	Config.Csi.ControllerResources = parseCsiControllerResources()
 	Config.Csi.NodeResources = parseCsiNodeResources()
+	Config.CosiImage = env.GetString("COSI_IMAGE", "")
 	Config.SyslogPackage = getEnvOrDefault("SYSLOG_PACKAGE", "auto")
 	Config.Proxy = getEnvOrDefault("PROXY", "")
 
