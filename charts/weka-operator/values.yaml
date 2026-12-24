@@ -25,6 +25,7 @@ builderImages:
   ubuntu24: "quay.io/weka.io/weka-drivers-build-images:builder-ubuntu24-v1"
   nixos:
     gcc15: "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2"
+    gcc16: "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc16-v1"
 
 # -- Name of an existing imagePullSecret to attach to operator pods (optional).
 # @section -- Images

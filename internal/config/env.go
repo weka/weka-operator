@@ -845,6 +845,7 @@ func getEnvOrDefault(envKey, defaultVal string) string {
 func loadNixosBuilderImages() map[string]string {
 	images := map[string]string{
 		"nixos-gcc15": "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc15-v2",
+		"nixos-gcc16": "quay.io/weka.io/weka-drivers-build-images:builder-nixos-gcc16-v1",
 	}
 	for _, kv := range os.Environ() {
 		key, val, found := strings.Cut(kv, "=")
