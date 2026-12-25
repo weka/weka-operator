@@ -154,6 +154,28 @@ func GetPostClusterSteps(loop *wekaClusterReconcilerLoop) []lifecycle.Step {
 		},
 		&lifecycle.SimpleStep{
 			Predicates: lifecycle.Predicates{
+				loop.ShouldDeployCosi,
+			},
+			Run: loop.EnsureCosiDriver,
+			Throttling: &throttling.ThrottlingSettings{
+				Interval:          time.Minute,
+				EnsureStepSuccess: true,
+			},
+			ContinueOnError: true,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
+				loop.ShouldRemoveCosi,
+			},
+			Run: loop.RemoveCosiDriver,
+			Throttling: &throttling.ThrottlingSettings{
+				Interval:          time.Minute,
+				EnsureStepSuccess: true,
+			},
+			ContinueOnError: true,
+		},
+		&lifecycle.SimpleStep{
+			Predicates: lifecycle.Predicates{
 				loop.ShouldDestroyNfs,
 			},
 			Run: loop.DestroyNfs,

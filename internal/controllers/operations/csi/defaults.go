@@ -23,9 +23,6 @@ const (
 	AttacherMetricsPort    = 9095
 )
 
-// evictionSeconds is how long a controller pod stays on a node that turned NotReady or unreachable.
-const evictionSeconds int64 = 10
-
 // httpEndpointArg is the metrics listener flag of the controller sidecars.
 func httpEndpointArg(port int) string {
 	return fmt.Sprintf("--http-endpoint=:%d", port)

@@ -143,6 +143,14 @@ type NodeAgentDevicePluginConfig struct {
 	KubeletPath string
 }
 
+// CosiSettings configures the weka-cosi driver the operator deploys per WekaCluster with S3 (Helm values cosi.*).
+type CosiSettings struct {
+	Enabled               bool
+	Image                 string
+	SidecarImage          string
+	ClassCreationDisabled bool
+}
+
 type EmbeddedCsiSettings struct {
 	Enabled                                       bool
 	StorageClassCreationDisabled                  bool
@@ -389,7 +397,7 @@ var Config struct {
 
 	BuilderImages          BuilderImagesConfig
 	Csi                    EmbeddedCsiSettings
-	CosiImage              string
+	Cosi                   CosiSettings
 	SyslogPackage          string
 	Proxy                  string
 	PriorityClasses        PriorityClasses
@@ -720,7 +728,10 @@ func ConfigureEnv(ctx context.Context) {
 	Config.Csi.AllowMountOptionOverrides = getBoolEnvOrDefault("CSI_ALLOW_MOUNT_OPTION_OVERRIDES", false)
 	Config.Csi.ControllerResources = parseCsiControllerResources()
 	Config.Csi.NodeResources = parseCsiNodeResources()
-	Config.CosiImage = env.GetString("COSI_IMAGE", "")
+	Config.Cosi.Enabled = getBoolEnvOrDefault("COSI_INSTALLATION_ENABLED", false)
+	Config.Cosi.Image = env.GetString("COSI_IMAGE", "")
+	Config.Cosi.SidecarImage = env.GetString("COSI_SIDECAR_IMAGE", "")
+	Config.Cosi.ClassCreationDisabled = getBoolEnvOrDefault("COSI_CLASS_CREATION_DISABLED", false)
 	Config.SyslogPackage = getEnvOrDefault("SYSLOG_PACKAGE", "auto")
 	Config.Proxy = getEnvOrDefault("PROXY", "")
 

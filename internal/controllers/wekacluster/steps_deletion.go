@@ -21,6 +21,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/utils"
 	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/discovery"
+	"github.com/weka/weka-operator/pkg/util"
 )
 
 // GetDeletionSteps returns the deletion and cleanup steps for the WekaCluster reconciliation
@@ -43,6 +44,11 @@ func GetDeletionSteps(loop *wekaClusterReconcilerLoop) []lifecycle.Step {
 
 func (r *wekaClusterReconcilerLoop) HandleGracefulDeletion(ctx context.Context) error {
 	logger := instrumentation.CurrentSpanLogger(ctx)
+
+	// before draining: removing the Buckets needs WEKA and its S3 endpoint up
+	if err := r.waitForCosiBuckets(ctx, consts.ActionDeleteCluster, "delete cluster"); err != nil {
+		return err
+	}
 
 	activeContainer := discovery.SelectActiveContainer(r.containers)
 	if activeContainer != nil {
@@ -251,6 +257,25 @@ func (r *wekaClusterReconcilerLoop) finalizeWekaCluster(ctx context.Context) err
 		_ = r.RecordEventThrottled(v1.EventTypeWarning, "DependentWekaClients", consts.ActionDeleteCluster, clientsErr.Error(), time.Second*30) //nolint:errcheck // error is intentionally ignored
 
 		return lifecycle.NewWaitErrorWithDuration(clientsErr, time.Second*15)
+	}
+
+	err = r.waitForCosiBuckets(ctx, consts.ActionDeleteCluster, "delete cluster")
+	if err != nil {
+		return err
+	}
+
+	namespace, err := util.GetPodNamespace()
+	if err != nil {
+		return err
+	}
+
+	// the driver Deployment (operator namespace) and default classes (cluster-scoped) cannot be owned by
+	// the cluster; the Secret and Service are, and the WEKA user goes with the cluster
+	if r.hadCosi() {
+		err = r.deleteCosiObjects(ctx, namespace, "", "")
+		if err != nil {
+			return err
+		}
 	}
 
 	err = clusterService.EnsureNoContainers(ctx, weka.WekaContainerModeS3)

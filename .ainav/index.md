@@ -22,8 +22,8 @@ Entry point for AI navigation. Max 3 hops to any information.
 cmd/manager/main.go          # Operator entry point
 cmd/weka-capacity/           # Inventory exploration and dry-run planning CLI
   serve.go, serve.html       # `serve`: read-only web UI and /api endpoints
-cmd/weka-cosi/               # COSI driver binary (own image `weka-cosi`, not deployed yet)
-internal/cosi/               # COSI driver: weka (APIv3 client, wekatest fake), clusters, credstore, driver
+cmd/weka-cosi/               # COSI driver binary (own image `weka-cosi`, deployed per WekaCluster by funcs_cosi.go)
+internal/cosi/               # COSI driver: weka (APIv3 client, wekatest fake), clusters, clustersecret (keys), credstore, driver
 internal/capacityplanner/    # Pure capacity planners and Kubernetes inventory collection
 internal/controllers/        # All reconciliation logic
   wekacluster/              # Cluster lifecycle
@@ -66,7 +66,7 @@ website/                     # Reference site (mkdocs, preview-docs.sh); see doc
 ### NFS/S3 Protocols
 - `wekacluster/funcs_nfs.go` - NFS config
 - `wekacontainer/funcs_active_state_nfs.go` - NFS runtime
-- `internal/cosi/` - COSI driver for S3 buckets; see `doc/operator/operations/cosi-driver.md`
+- `internal/cosi/` - COSI driver for S3 buckets; user guide `doc/operator/operations/cosi-driver.md`, design and data formats `doc/dev/cosi-driver.md`
 
 ### Configuration
 - `charts/weka-operator/values.yaml` - Helm defaults

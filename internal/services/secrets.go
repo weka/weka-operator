@@ -176,9 +176,9 @@ func (r *secretsService) EnsureLoginCredentials(ctx context.Context, cluster *we
 
 func (r *secretsService) GetAdminCredentials(ctx context.Context, cluster *wekav1alpha1.WekaCluster) (*v1.Secret, error) {
 	name := cluster.GetUserSecretName()
-	// the client and CSI steps reuse an existing Secret and skip existing users, so sharing one of these
-	// would hand the admin credentials to clients or CSI, and the CSI step would write into the user's Secret
-	if slices.Contains([]string{cluster.GetOperatorSecretName(), cluster.GetClientSecretName(), wekav1alpha1.GetCsiSecretName(cluster.Name)}, name) {
+	// the client, CSI and COSI steps reuse an existing Secret and skip existing users, so sharing one of these
+	// would hand the admin credentials to clients, CSI or COSI, and those steps would write into the user's Secret
+	if slices.Contains([]string{cluster.GetOperatorSecretName(), cluster.GetClientSecretName(), wekav1alpha1.GetCsiSecretName(cluster.Name), cluster.GetCosiSecretName()}, name) {
 		return nil, fmt.Errorf("admin credentials secret %s: name is reserved for operator-managed credentials", name)
 	}
 	secret, err := kubernetes.NewKubeService(r.Client).GetSecret(ctx, name, cluster.Namespace)
@@ -200,6 +200,7 @@ func (r *secretsService) GetAdminCredentials(ctx context.Context, cluster *wekav
 		cluster.GetOperatorClusterUsername(),
 		cluster.GetClusterClientUsername(),
 		cluster.GetClusterCsiUsername(),
+		cluster.GetClusterCosiUsername(),
 	}
 	if slices.Contains(reserved, username) {
 		return nil, fmt.Errorf("admin credentials secret %s: username %q is reserved", name, username)

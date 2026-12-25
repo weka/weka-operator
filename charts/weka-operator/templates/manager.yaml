@@ -449,10 +449,22 @@ spec:
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.cpu }}"
             - name: CSI_NODE_REGISTRAR_REQUESTS_MEMORY
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.memory }}"
-            {{- $cosiImage := (.Values.cosi | default dict).image | default dict }}
+            {{- $cosi := .Values.cosi | default dict }}
+            {{- $cosiImage := $cosi.image | default dict }}
+            {{- if and $cosi.installationEnabled (not (and $cosiImage.repository $cosi.sidecarImage)) }}
+            {{- fail "cosi.installationEnabled needs cosi.image.repository and cosi.sidecarImage" }}
+            {{- end }}
+            - name: COSI_INSTALLATION_ENABLED
+              value: "{{ $cosi.installationEnabled | default false }}"
+            - name: COSI_CLASS_CREATION_DISABLED
+              value: "{{ $cosi.classCreationDisabled | default false }}"
             {{- with $cosiImage.repository }}
             - name: COSI_IMAGE
               value: "{{ . }}:{{ $cosiImage.tag | default $.Chart.Version }}"
+            {{- end }}
+            {{- with $cosi.sidecarImage }}
+            - name: COSI_SIDECAR_IMAGE
+              value: "{{ . }}"
             {{- end }}
             - name: SYSLOG_PACKAGE
               value: "{{ .Values.syslogPackage }}"

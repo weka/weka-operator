@@ -60,7 +60,19 @@ RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
     --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build,id=gobuild-$TARGETARCH \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-s -w" -trimpath -o /dist/weka-cosi ./cmd/weka-cosi
 
-FROM gcr.io/distroless/static:nonroot@sha256:516757106de35205efb70b91ba03f6f1298424a0678c603255cf2852a7000087 as weka-cosi
+FROM registry.access.redhat.com/ubi9/ubi-micro:9.8@sha256:d3499a0896e2d6a1642f922615831bc5c2fd513bbb34f3446cabba530d9d54a2 as weka-cosi
+ARG VERSION=dev
+LABEL name="weka-cosi" \
+      vendor="WEKA" \
+      maintainer="WEKA <kubernetes@weka.io>" \
+      version="${VERSION}" \
+      release="${VERSION}" \
+      summary="WEKA COSI driver" \
+      description="COSI driver for WEKA S3 buckets and access keys, deployed by the WEKA Operator" \
+      url="https://www.weka.io"
+COPY LICENSE /licenses/LICENSE
+# ubi-micro ships no CA bundle; Go reads this path for public roots (WEKA API with enforceTrustedHttps)
+COPY --from=src /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
 COPY --from=cosi-builder /dist/weka-cosi /weka-cosi
 USER 65532:65532
 ENTRYPOINT ["/weka-cosi"]
