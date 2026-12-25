@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb as builder
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb as src
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -28,6 +28,11 @@ RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
 
 COPY ./ /workspace
 
+# Operator binaries; cosi-builder below starts from src too, so neither image builds the other's binaries.
+FROM src as builder
+ARG TARGETOS
+ARG TARGETARCH
+
 RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
     --mount=type=secret,id=netrc,target=/root/.netrc,required=false \
     --mount=type=ssh \
@@ -43,6 +48,22 @@ RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
     --mount=type=ssh \
     --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build,id=gobuild-$TARGETARCH \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-s -w" -trimpath -o /dist/weka-capacity ./cmd/weka-capacity
+
+# weka-cosi is the COSI driver, released as its own image (quay.io/weka.io/weka-cosi) with the operator's
+# version.
+FROM src as cosi-builder
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=secret,id=gitconfig,target=/root/.gitconfig,required=false \
+    --mount=type=secret,id=netrc,target=/root/.netrc,required=false \
+    --mount=type=ssh \
+    --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build,id=gobuild-$TARGETARCH \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-s -w" -trimpath -o /dist/weka-cosi ./cmd/weka-cosi
+
+FROM gcr.io/distroless/static:nonroot@sha256:516757106de35205efb70b91ba03f6f1298424a0678c603255cf2852a7000087 as weka-cosi
+COPY --from=cosi-builder /dist/weka-cosi /weka-cosi
+USER 65532:65532
+ENTRYPOINT ["/weka-cosi"]
 
 FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:16e9e43d99e181463513cc84a514859b1abb9460f1c4d9e208da4b4e51cd5cc3 as final
 ARG VERSION=dev

@@ -161,6 +161,10 @@ build: ## Build the operator binary.
 build-weka-capacity: ## Build the weka-capacity dry-run CLI binary into bin/.
 	go build -o bin/weka-capacity ./cmd/weka-capacity
 
+.PHONY: build-weka-cosi
+build-weka-cosi: ## Build the weka-cosi COSI driver binary into bin/.
+	go build -o bin/weka-cosi ./cmd/weka-cosi
+
 .PHONY: run-weka-capacity
 run-weka-capacity: ## Run the weka-capacity CLI (pass args via ARGS, e.g. ARGS="explore-nodes -n weka-operator-system").
 	go run ./cmd/weka-capacity $(ARGS)

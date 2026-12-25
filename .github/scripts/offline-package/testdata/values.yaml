@@ -1,6 +1,10 @@
 image:
   repository: quay.io/weka.io/weka-operator
   tag: ""
+cosi:
+  image:
+    repository: quay.io/weka.io/weka-cosi
+    tag: ""
 kubeProxyImage: quay.io/brancz/kube-rbac-proxy:v0.21.0
 builderImages:
   nixos:

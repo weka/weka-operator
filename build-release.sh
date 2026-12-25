@@ -29,7 +29,14 @@ else
   export HELM_REPO="${HELM_REPO:-quay.io/weka.io/helm-dev}"
 fi
 
+# The COSI driver image sits next to the operator image: weka-operator[-dev] -> weka-cosi[-dev].
+# Only the image name changes, not the registry or namespace (if any).
+REPO_NAME="${REPO##*/}"
+export COSI_REPO="${COSI_REPO:-${REPO%"$REPO_NAME"}${REPO_NAME/weka-operator/weka-cosi}}"
+[ "$COSI_REPO" != "$REPO" ] || { echo "Set COSI_REPO: it can only be derived from a REPO containing weka-operator (REPO=$REPO)"; exit 1; }
+
 echo "Using REPO: $REPO"
+echo "Using COSI_REPO: $COSI_REPO"
 echo "Using HELM_REPO: $HELM_REPO"
 
 #helm chart manipulations require to run go as well, and extracting needed parts from image is hell on GHA
@@ -52,9 +59,9 @@ CHART_TMP=$(mktemp -d)
 cp -r charts/weka-operator "$CHART_TMP/"
 # Use portable sed syntax that works on both BSD (macOS) and GNU (Linux)
 if [[ "$OSTYPE" == "darwin"* ]]; then
-  sed -i '' "s|repository: quay.io/weka.io/weka-operator.*|repository: $REPO|" "$CHART_TMP/weka-operator/values.yaml"
+  sed -i '' -e "s|repository: quay.io/weka.io/weka-operator.*|repository: $REPO|" -e "s|repository: quay.io/weka.io/weka-cosi.*|repository: $COSI_REPO|" "$CHART_TMP/weka-operator/values.yaml"
 else
-  sed -i "s|repository: quay.io/weka.io/weka-operator.*|repository: $REPO|" "$CHART_TMP/weka-operator/values.yaml"
+  sed -i -e "s|repository: quay.io/weka.io/weka-operator.*|repository: $REPO|" -e "s|repository: quay.io/weka.io/weka-cosi.*|repository: $COSI_REPO|" "$CHART_TMP/weka-operator/values.yaml"
 fi
 helm package "$CHART_TMP/weka-operator" --destination charts --version v$VERSION
 rm -rf "$CHART_TMP"
@@ -89,13 +96,18 @@ if [ -f "$HOME/.netrc" ]; then
 fi
 
 # Check if SSH_AUTH_SOCK is available, if not, build without SSH
+SSH_ARGS=""
 if [ -z "$SSH_AUTH_SOCK" ] || [ ! -S "$SSH_AUTH_SOCK" ]; then
   echo "No SSH agent available, building without SSH"
-  docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=$VERSION --tag $REPO:v$VERSION --push $CACHE_ARGS $SECRET_ARGS -f image.Dockerfile . || { echo "docker build failed, ensure login and re-run whole flow"; exit 1; }
 else
   echo "SSH agent available, building with SSH"
-  docker buildx build --ssh default --platform linux/amd64,linux/arm64 --build-arg VERSION=$VERSION --tag $REPO:v$VERSION --push $CACHE_ARGS $SECRET_ARGS -f image.Dockerfile . || { echo "docker build failed, ensure login and re-run whole flow"; exit 1; }
+  SSH_ARGS="--ssh default"
 fi
+# The operator image (last stage) and the COSI driver image; the COSI build keeps its own GHA cache scope
+# so it doesn't overwrite the operator's cache index.
+for IMAGE_ARGS in "--tag $REPO:v$VERSION $CACHE_ARGS" "--target weka-cosi --tag $COSI_REPO:v$VERSION ${CACHE_ARGS//type=gha/type=gha,scope=weka-cosi}"; do
+  docker buildx build $SSH_ARGS --platform linux/amd64,linux/arm64 --build-arg VERSION=$VERSION $IMAGE_ARGS --push $SECRET_ARGS -f image.Dockerfile . || { echo "docker build failed, ensure login and re-run whole flow"; exit 1; }
+done
 
 # helm chart push
 if ! helm push charts/weka-operator-*.tgz oci://$HELM_REPO; then

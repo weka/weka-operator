@@ -449,6 +449,11 @@ spec:
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.cpu }}"
             - name: CSI_NODE_REGISTRAR_REQUESTS_MEMORY
               value: "{{ .Values.csi.node.resources.csiRegistrar.requests.memory }}"
+            {{- $cosiImage := (.Values.cosi | default dict).image | default dict }}
+            {{- with $cosiImage.repository }}
+            - name: COSI_IMAGE
+              value: "{{ . }}:{{ $cosiImage.tag | default $.Chart.Version }}"
+            {{- end }}
             - name: SYSLOG_PACKAGE
               value: "{{ .Values.syslogPackage }}"
             - name: PROXY
