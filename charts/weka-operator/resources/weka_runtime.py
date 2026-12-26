@@ -1549,6 +1549,29 @@ def weka_dist_service():
     return DIST_SERVICE == 'https://drivers.weka.io' or is_k8s_service_url(DIST_SERVICE)
 
 
+def kernel_build_id_arg(build_id: Optional[str]) -> str:
+    return "" if build_id is None else f"--kernel-build-id {shlex.quote(build_id)}"
+
+
+def resolve_kernel_build_id(building: bool) -> Optional[str]:
+    # The build id is hashed into the drivers' file names, so the builder and the loader must agree on it.
+    # None leaves it to the CLI, which derives it from the host's os-release only for releases with the
+    # auto_build_ids feature. The explicit ids below are what older releases and CLIs need, and match what
+    # a newer CLI derives.
+    if DRIVERS_BUILD_ID != 'auto':
+        return DRIVERS_BUILD_ID
+    if is_nixos():
+        # weka's os-release mapping would give nixos<VERSION_ID>, but NixOS drivers are keyed by the kernel's gcc
+        return OS_BUILD_ID
+    if is_google_cos():
+        return OS_BUILD_ID
+    # The one deliberate builder/loader difference: customer-maintained dist servers publish Ubuntu 24
+    # drivers without a build id, while weka's dist services and our builder tag them.
+    if is_ubuntu_24() and (building or weka_dist_service()):
+        return UBUNTU24_BUILD_ID
+    return None
+
+
 async def ensure_drivers():
     logging.info("waiting for drivers")
     drivers = "wekafsio wekafsgw mpin_user".split()
@@ -1811,15 +1834,7 @@ async def load_drivers():
         version = await get_weka_version()
 
 
-        kernelBuildIdArg = ""
-        if DRIVERS_BUILD_ID != 'auto':
-            kernelBuildIdArg = f"--kernel-build-id {DRIVERS_BUILD_ID}"
-        elif is_google_cos():
-            kernelBuildIdArg = f"--kernel-build-id {OS_BUILD_ID}"
-        elif is_ubuntu_24() and weka_dist_service():
-            kernelBuildIdArg = f"--kernel-build-id {UBUNTU24_BUILD_ID}"
-        elif is_nixos():
-            kernelBuildIdArg = f"--kernel-build-id {OS_BUILD_ID}"
+        kernelBuildIdArg = kernel_build_id_arg(resolve_kernel_build_id(building=False))
 
         # When TARGET_IMAGE_NAME differs from IMAGE_NAME, weka files are copied
         # from cluster image to /shared-weka-version/ via init container
@@ -4900,14 +4915,8 @@ async def main():
             raise Exception(f"Failed to get weka version {version}: {stderr}")
         logging.info(f"Successfully got weka version {version}")
 
-        kernel_build_id = ""
-        kernel_arg = ""
-        if is_ubuntu_24():
-            kernel_build_id = UBUNTU24_BUILD_ID
-        elif is_nixos():
-            kernel_build_id = OS_BUILD_ID
-        if kernel_build_id:
-            kernel_arg = f"--kernel-build-id {kernel_build_id}"
+        kernel_build_id = resolve_kernel_build_id(building=True)
+        kernel_arg = kernel_build_id_arg(kernel_build_id)
         stdout, stderr, ec = await run_command(f"weka driver pack --without-agent --version {version} {kernel_arg}")
         if ec != 0:
             logging.error(f"Failed to build weka version {version}: {stderr}")
@@ -4935,7 +4944,7 @@ async def main():
             "driver_built": True,
             "err": "",
             "weka_version": version,
-            "kernel_build_id": kernel_build_id,
+            "kernel_build_id": kernel_build_id or "",
             "kernel_signature": kernel_signature,
             "weka_pack_not_supported": False,
             "no_weka_drivers_handling": not WEKA_DRIVERS_HANDLING,
