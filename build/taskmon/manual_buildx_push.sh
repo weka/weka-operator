@@ -13,6 +13,8 @@ ARCHITECTURE="x86_64"
 
 TARGET_IMAGE="quay.io/weka.io/taskmon:${WEKAPP_COMMIT_HASH}_${ARCHITECTURE}"
 
-docker buildx build --build-arg BASE_IMAGE="$BASE_IMAGE" --push --platform linux/amd64 -t "$TARGET_IMAGE" .
+cd "$(dirname "$0")"
+docker buildx build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg VERSION="$WEKAPP_COMMIT_HASH" \
+  --build-context license=../.. --push --platform linux/amd64 -t "$TARGET_IMAGE" .
 
 echo "$TARGET_IMAGE is built"
