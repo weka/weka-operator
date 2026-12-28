@@ -191,6 +191,11 @@ type WekaClientSpec struct {
 	UpgradePolicy   UpgradePolicy            `json:"upgradePolicy,omitempty"`
 	AllowHotUpgrade bool                     `json:"allowHotUpgrade,omitempty"`
 	Overrides       *WekaClientSpecOverrides `json:"overrides,omitempty"`
+	// bash script run in each client container before it starts weka, e.g. to wait for a
+	// node state the client depends on; a non-zero exit fails the container and kubelet retries it.
+	// on change, crash-looping client pods are recreated with the new script; running pods, including
+	// ones still blocked in the script, keep theirs until they are next recreated
+	PreRunScript string `json:"preRunScript,omitempty"`
 
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"

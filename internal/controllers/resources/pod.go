@@ -549,10 +549,9 @@ func (f *PodFactory) Create(ctx context.Context, podImage *string) (*corev1.Pod,
 	}
 
 	if f.container.Spec.GetOverrides().PreRunScript != "" {
-		base64str := base64.StdEncoding.EncodeToString([]byte(f.container.Spec.GetOverrides().PreRunScript))
 		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
 			Name:  "PRE_RUN_SCRIPT",
-			Value: base64str,
+			Value: preRunScriptEnvValue(f.container.Spec.GetOverrides().PreRunScript),
 		})
 	}
 
@@ -2100,6 +2099,25 @@ func GetPodShutdownInstructionPathOnAgent(bootId string, pod *corev1.Pod) string
 	containerUid := pod.ObjectMeta.OwnerReferences[0].UID
 	podUid := pod.UID
 	return path.Join("/host-binds/shared/containers/", string(containerUid), "instructions", string(podUid), bootId)
+}
+
+func preRunScriptEnvValue(script string) string {
+	return base64.StdEncoding.EncodeToString([]byte(script))
+}
+
+// PreRunScriptOutdated reports whether the pod was built with a different pre-run script than script.
+func PreRunScriptOutdated(pod *corev1.Pod, script string) bool {
+	c, err := GetWekaPodContainer(pod)
+	if err != nil {
+		return false
+	}
+	live := ""
+	for _, e := range c.Env {
+		if e.Name == "PRE_RUN_SCRIPT" {
+			live = e.Value
+		}
+	}
+	return live != preRunScriptEnvValue(script)
 }
 
 // GetWekaPodContainer returns a pointer to the weka container within the pod's

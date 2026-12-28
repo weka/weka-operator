@@ -561,6 +561,7 @@ func (c *clientReconcilerLoop) buildClientWekaContainer(ctx context.Context, nod
 				SkipActiveMountsCheck:    wekaClient.Spec.GetOverrides().SkipActiveMountsCheck,
 				UmountOnHost:             wekaClient.Spec.GetOverrides().UmountOnHost,
 				NoReserveSpace:           wekaClient.Spec.GetOverrides().NoReserveSpace,
+				PreRunScript:             wekaClient.Spec.PreRunScript,
 			},
 			AutoRemoveTimeout:     wekaClient.Spec.AutoRemoveTimeout,
 			Resources:             wekaClient.Spec.Resources,
@@ -776,6 +777,14 @@ func (c *clientReconcilerLoop) updateContainerIfChanged(ctx context.Context, con
 			container.Spec.Overrides = &weka.WekaContainerSpecOverrides{}
 		}
 		container.Spec.GetOverrides().UmountOnHost = newClientSpec.UmountOnHost
+		changed = true
+	}
+
+	if container.Spec.GetOverrides().PreRunScript != newClientSpec.PreRunScript {
+		if container.Spec.Overrides == nil {
+			container.Spec.Overrides = &weka.WekaContainerSpecOverrides{}
+		}
+		container.Spec.GetOverrides().PreRunScript = newClientSpec.PreRunScript
 		changed = true
 	}
 
@@ -1308,6 +1317,7 @@ type UpdatableClientSpec struct {
 	ForceDrain              bool
 	SkipActiveMountsCheck   bool
 	UmountOnHost            bool
+	PreRunScript            string
 	PvcConfig               *weka.PVCConfig
 	TracesConfiguration     *weka.TracesConfiguration
 	CpuPolicy               weka.CpuPolicy
@@ -1385,6 +1395,7 @@ func NewUpdatableClientSpec(wekaClient *weka.WekaClient, targetCluster *weka.Wek
 		ForceDrain:              spec.GetOverrides().ForceDrain,
 		SkipActiveMountsCheck:   spec.GetOverrides().SkipActiveMountsCheck,
 		UmountOnHost:            spec.GetOverrides().UmountOnHost,
+		PreRunScript:            spec.PreRunScript,
 		PvcConfig:               resources.GetPvcConfig(spec.GlobalPVC),
 		TracesConfiguration:     spec.TracesConfiguration,
 		CpuPolicy:               spec.CpuPolicy,

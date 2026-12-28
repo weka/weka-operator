@@ -239,6 +239,29 @@ func (r *containerReconcilerLoop) prepareContainerForPod(ctx context.Context, co
 	return image, nil
 }
 
+// PRE_RUN_SCRIPT is fixed at pod creation and client pods are never rotated as outdated, so without
+// this a failing script keeps crash-looping in the same pod after the WekaClient fixes it. Only a
+// crash-looping container is replaced: weka is not running in it, while a pod whose script passed may
+// run weka even before the operator records the join.
+func (r *containerReconcilerLoop) preRunScriptOutdatedWhileCrashLooping() bool {
+	if !r.container.IsClientContainer() {
+		return false
+	}
+	cs, err := resources.GetWekaPodContainerStatus(r.pod)
+	if err != nil || cs.RestartCount == 0 || cs.State.Running != nil {
+		return false
+	}
+	return resources.PreRunScriptOutdated(r.pod, r.container.Spec.GetOverrides().PreRunScript)
+}
+
+func (r *containerReconcilerLoop) deletePodWithOutdatedPreRunScript(ctx context.Context) error {
+	instrumentation.CurrentSpanLogger(ctx).Info("Container is crash-looping with an outdated pre-run script, deleting pod for recreation")
+	if err := r.deletePod(ctx, r.pod); err != nil {
+		return err
+	}
+	return lifecycle.NewWaitError(errors.New("pod deleted to apply the changed pre-run script"))
+}
+
 func (r *containerReconcilerLoop) deletePodIfNodeInfoMismatch(ctx context.Context) error {
 	logger := instrumentation.CurrentSpanLogger(ctx)
 
