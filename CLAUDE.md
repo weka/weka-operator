@@ -87,6 +87,15 @@ Conventional-commit prefix (enforced by `commitlint.config.js`), and the Jira ke
 when there is one. Existing history is the bar:
 `fix: add csi properties to wekapolicy configuration (OP-387)`.
 
+## Public text: no internal build or infra details
+
+In anything other people read (PR titles and descriptions, commit messages, review
+replies, issues), never mention internal registries or image repos, dev image tags
+or build versions, internal cluster names, hostnames or IPs, kubeconfig or local
+paths, or internal build infrastructure. This includes test fixtures: use neutral
+versions and names. Describe them generically: "a test cluster", "an operator build
+from this branch", "a local chart", "`<image>`".
+
 ## Code Style
 
 - Go code follows standard Go conventions
