@@ -72,6 +72,7 @@
 | upgradePolicy | UpgradePolicy |  |
 | allowHotUpgrade | bool |  |
 | overrides | *WekaClientSpecOverrides |  |
+| preRunScript | string | bash script run in each client container before it starts weka, e.g. to wait for a<br>node state the client depends on; a non-zero exit fails the container and kubelet retries it.<br>on change, crash-looping client pods are recreated with the new script; running pods, including<br>ones still blocked in the script, keep theirs until they are next recreated |
 | autoRemoveTimeout | metav1.Duration | sets weka cluster-side timeout, if client is not coming back in specified duration it will be auto removed from cluster config |
 | globalPVC | *PVCConfig |  |
 | csiConfig | *ClientCsiConfig | EXPERIMENTAL, ALPHA STATE, should not be used in production: if set, allows to reuse the same csi resources for multiple clients |

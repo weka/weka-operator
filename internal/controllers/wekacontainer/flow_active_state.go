@@ -416,6 +416,16 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			},
 		},
 		&lifecycle.SimpleStep{
+			Run: r.deletePodWithOutdatedPreRunScript,
+			Predicates: lifecycle.Predicates{
+				r.PodIsSet,
+				r.podNotTerminating,
+				r.NodeIsReadyOrUnset,
+				r.preRunScriptOutdatedWhileCrashLooping,
+				lifecycle.IsNotFunc(r.container.IsMarkedForDeletion),
+			},
+		},
+		&lifecycle.SimpleStep{
 			Run: r.checkPodUnhealthy,
 			Predicates: lifecycle.Predicates{
 				func() bool {

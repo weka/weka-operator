@@ -4821,7 +4821,7 @@ async def run_prerun_script():
         return
     # decode base64
     pre_run_script = base64.b64decode(pre_run_script).decode('utf-8')
-    logging.info(f"Running pre-run script: {pre_run_script}")
+    logging.info("Running pre-run script")
     # save script into tmp script file
     with open("/tmp/pre-run-script.sh", "w") as f:
         f.write(pre_run_script)
@@ -4829,7 +4829,7 @@ async def run_prerun_script():
     cmd = "bash /tmp/pre-run-script.sh"
     stdout, stderr, ec = await run_command(cmd, capture_stdout=False)
     if ec != 0:
-        raise Exception(f"Failed to run pre-run script: {stderr}")
+        raise Exception(f"Pre-run script exited with code {ec}")
 
 
 async def umount_drivers():
@@ -5044,6 +5044,21 @@ async def main():
     await configure_persistency()
     await wait_for_resources()
     await write_generation()  # write own generation to kill other processes
+    if MODE == "client":
+        # after write_generation: a blocking script would otherwise leave the previous run's generation
+        # in place and the generation watchdog would shut this run down
+        try:
+            await run_prerun_script()
+        except Exception:
+            if not exiting:
+                raise
+            logging.exception("Pre-run script failed during shutdown")
+        if exiting:
+            # the pod started terminating while the script ran: leave the exit to shutdown() instead of starting weka.
+            # main must stay pending until shutdown cancels it: returning could let the runner enter
+            # run_forever() after shutdown already stopped the loop, and the pod would hang until killed
+            logging.info("Shutdown started during the pre-run script, not starting weka")
+            await asyncio.Future()
     await write_management_ips()
     global _server
     _server = await obtain_lock()  # then waiting for lock with short timeout

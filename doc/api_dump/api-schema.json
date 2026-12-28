@@ -4547,6 +4547,13 @@
           "pointer": true
         },
         {
+          "name": "PreRunScript",
+          "jsonName": "preRunScript",
+          "type": "string",
+          "description": "bash script run in each client container before it starts weka, e.g. to wait for a\nnode state the client depends on; a non-zero exit fails the container and kubelet retries it.\non change, crash-looping client pods are recreated with the new script; running pods, including\nones still blocked in the script, keep theirs until they are next recreated",
+          "optional": true
+        },
+        {
           "name": "AutoRemoveTimeout",
           "jsonName": "autoRemoveTimeout",
           "type": "k8s:metav1.Duration",
