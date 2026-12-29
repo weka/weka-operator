@@ -451,7 +451,7 @@ except `InvalidArgument` and `AlreadyExists`.
 
 | Code | Typical cause | What to do |
 |---|---|---|
-| `InvalidArgument` | unknown or bad class parameter, more than 16 read-write buckets in one access, a static bucket id with a `/` | fix the class or request and re-create it |
+| `InvalidArgument` | unknown or bad class parameter, a `filesystem` that does not exist on WEKA, more than 16 read-write buckets in one access, a static bucket id with a `/` | fix the class or request and re-create it; a claim is not retried even if the filesystem is created later, so create the filesystem before applying claims that use it |
 | `FailedPrecondition` | cluster Secret missing, WEKA too old, bucket not empty, bucket of another WEKA cluster than the class Secret's | fix the cause; COSI retries |
 | `Unauthenticated` | the cluster Secret's password is wrong | delete the cluster Secret; the operator re-creates it and re-sets the password |
 | `Unavailable` | no WEKA endpoint answers | check the WEKA cluster |

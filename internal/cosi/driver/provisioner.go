@@ -123,6 +123,12 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context, req *cosi.DriverCr
 	case err == nil:
 	case weka.IsBucketNameTaken(err):
 		return nil, status.Errorf(codes.AlreadyExists, "bucket name %q is used by another WEKA tenant", name)
+	case params.filesystem != "" && weka.IsFilesystemMissing(err):
+		// Final, so COSI stops retrying: a retry gets the same answer. Only for a filesystem the class
+		// names: without one, WEKA's S3 default is missing, a cluster fault to retry once fixed. Only
+		// here: elsewhere a filesystem removed on WEKA is a fault to retry (a stuck delete must finish).
+		logError(ctx, err, "create bucket")
+		return nil, status.Errorf(codes.InvalidArgument, "filesystem %q does not exist on WEKA: fix the BucketClass and re-create the claim", params.filesystem)
 	case weka.IsBucketOwnedByYou(err):
 		if adoptErr := adoptExisting(ctx, c, name, params); adoptErr != nil {
 			return nil, adoptErr

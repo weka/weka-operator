@@ -11,6 +11,18 @@ import (
 	"github.com/weka/weka-operator/internal/cosi/weka"
 )
 
+// logError logs err with WEKA's message to stdout only, not as a span event: the message may echo
+// request data. The span is marked failed by the RPC interceptor with the returned status.
+func logError(ctx context.Context, err error, what string) {
+	log := instrumentation.CurrentSpanLogger(ctx).Logger
+	var werr *weka.Error
+	if errors.As(err, &werr) {
+		log.Error(err, what+" failed", "s3Code", werr.S3Code, "wekaMessage", werr.Message)
+	} else {
+		log.Error(err, what+" failed")
+	}
+}
+
 // toStatus turns err into a gRPC status. Statuses pass through. WEKA errors are mapped by type and
 // never carry the backend message, which may echo request data; the full error is only logged.
 func toStatus(ctx context.Context, err error, what string) error {
@@ -20,15 +32,8 @@ func toStatus(ctx context.Context, err error, what string) error {
 	if s, ok := status.FromError(err); ok {
 		return s.Err()
 	}
-	// Logged to stdout only, not as a span event: WEKA's message may echo request data. The span is
-	// marked failed by the RPC interceptor with the status returned here.
-	log := instrumentation.CurrentSpanLogger(ctx).Logger
+	logError(ctx, err, what)
 	var werr *weka.Error
-	if errors.As(err, &werr) {
-		log.Error(err, what+" failed", "s3Code", werr.S3Code, "wekaMessage", werr.Message)
-	} else {
-		log.Error(err, what+" failed")
-	}
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return status.FromContextError(err).Err()

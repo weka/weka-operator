@@ -203,8 +203,13 @@ which makes the stored key dead. The dead key is deleted first, so a failed issu
 **Policy.** One statement per resource kind; buckets with the same actions share a statement. Exact action
 names only (WEKA rejects wildcards). A policy over 2048 bytes is `InvalidArgument`.
 
-**Errors** map by WEKA exception type to gRPC codes. WEKA message bodies go to the driver log, never to
-COSI, since they may echo request data.
+**Errors.** Most WEKA errors are `Internal` (retried); an unreachable WEKA is `Unavailable` and a failed
+login `Unauthenticated`. Each RPC picks the specific codes from WEKA's S3 error codes (`BucketNotEmpty` →
+`FailedPrecondition`, `NoSuchBucket` → success on delete, ...). WEKA message bodies go to the driver log,
+never to COSI, since they may echo request data. CreateBucket answers `InvalidArgument`, which COSI does not
+retry, when WEKA reports the class's filesystem missing (`FilesystemDoesNotExistException`): a retry gets
+the same answer. WEKA accepts any hard quota, so that is the only parameter it rejects. Elsewhere a missing
+filesystem stays `Internal` and retried: a delete must still finish once WEKA is fixed.
 
 **Concurrency.** One replica per group, and an in-process lock around the check-then-create of grant and
 revoke.
