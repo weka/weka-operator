@@ -91,6 +91,7 @@
 | uploadResultsTo | string |  |
 | upgradePolicyType | UpgradePolicyType |  |
 | state | ContainerState |  |
+| draining | bool | Draining deletes this container's pod and keeps it from being created again. On backends it follows the<br>node's drain annotation; a value set by hand stays while the node has no such annotation. |
 | allowHotUpgrade | bool |  |
 | driveCapacity | int | DriveCapacity specifies the capacity (in GiB) per virtual drive, indicates this container uses shared drives via SSD proxy.<br>When enabled, the container will:<br>- Use virtual UUIDs instead of device paths for drives<br>- Allocate capacity from shared drives rather than exclusive drives<br>- Require an SSD proxy container to be running on the same node<br>This value is copied from the cluster's DriveSharing.DriveCapacity configuration.<br>Used to calculate total capacity request: NumDrives * DriveCapacity |
 | containerCapacity | int | ContainerCapacity specifies the total capacity (in GiB) requested by this container when using shared drives via SSD proxy.<br>This value takes precedence over DriveCapacity when both are set. It allows more flexible capacity allocation. |

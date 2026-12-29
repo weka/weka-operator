@@ -7,6 +7,9 @@
 `runStatus` becomes `status.status` and `internalStatus.display_status` becomes `status.internalStatus`.
 Statuses that proxy a higher-level state (`Completed`, `Deleting`, `Destroying`) are never overwritten by it.
 
+`Draining` is a container being safely stopped: a client waiting for active mounts, or any container being
+[drained](../operations/drain-backends.md). `Drained` is a draining container whose pod is gone.
+
 ## When the pod cannot be created
 
 When creating the pod has to wait (for example for feature flags), the status is `PodNotRunning`, except for the

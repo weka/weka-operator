@@ -906,6 +906,7 @@
         "Error",
         "DrivesAdding",
         "Draining",
+        "Drained",
         "Completed",
         "Building",
         "StoppingAttempt",
@@ -3465,7 +3466,7 @@
           "name": "TolerateCordon",
           "jsonName": "tolerateCordon",
           "type": "bool",
-          "description": "Deprecated: use clientsTolerateAll. TolerateCordon makes client containers, the node-local pods\nthey depend on (drivers-loader, drivers-dist, discovery, adhoc-op) and drivers-builder tolerate the\nnode.kubernetes.io/unschedulable:NoSchedule taint, so they keep running and keep being created\non a cordoned node. Backends never tolerate it. False by default.",
+          "description": "Deprecated: use clientsTolerateAll. TolerateCordon makes client containers, the node-local pods\nthey depend on (drivers-loader, drivers-dist, discovery, adhoc-op) and drivers-builder tolerate the\nnode.kubernetes.io/unschedulable:NoSchedule taint, so they keep running and keep being created\non a cordoned node. It does not apply to backends, see backendsTolerateCordon. False by default.",
           "optional": true,
           "pointer": true
         },
@@ -3473,7 +3474,23 @@
           "name": "ClientsTolerateAll",
           "jsonName": "clientsTolerateAll",
           "type": "bool",
-          "description": "ClientsTolerateAll makes clients and every pod of their lifecycle (drivers-loader, drivers-dist,\ndrivers-builder, discovery, and adhoc ops other than drive signing/discovery and kernelize) tolerate\nevery taint (operator: Exists) and keep running and being created on cordoned nodes, like a\nDaemonSet that tolerates everything. Includes what tolerateCordon does. Backends are never affected.\nFalse by default.",
+          "description": "ClientsTolerateAll makes clients and every pod of their lifecycle (drivers-loader, drivers-dist,\ndrivers-builder, discovery, and adhoc ops other than drive signing/discovery and kernelize) tolerate\nevery taint (operator: Exists) and keep running and being created on cordoned nodes, like a\nDaemonSet that tolerates everything. Includes what tolerateCordon does. It does not apply to backends.\nFalse by default.",
+          "optional": true,
+          "pointer": true
+        },
+        {
+          "name": "BackendsTolerateCordon",
+          "jsonName": "backendsTolerateCordon",
+          "type": "bool",
+          "description": "BackendsTolerateCordon makes every WekaContainer pod except client tolerate the\nnode.kubernetes.io/unschedulable:NoSchedule taint, on every node its node selector matches. No other\ntaint is affected. kubectl drain then no longer keeps backends off a node, since their pods are\nrecreated on it: use the annotation named by backendsDrainAnnotation instead. False by default.",
+          "optional": true,
+          "pointer": true
+        },
+        {
+          "name": "BackendsDrainAnnotation",
+          "jsonName": "backendsDrainAnnotation",
+          "type": "string",
+          "description": "BackendsDrainAnnotation is the name of the node annotation that drains backends from a node: \"true\"\ndeletes their pods and keeps them from being created again, \"false\" or removing it ends the drain.\nDefault is weka.io/drain-backends. An empty string disables the feature.",
           "optional": true,
           "pointer": true
         }
@@ -6250,6 +6267,13 @@
           "type": {
             "$ref": "#/definitions/ContainerState"
           },
+          "optional": true
+        },
+        {
+          "name": "Draining",
+          "jsonName": "draining",
+          "type": "bool",
+          "description": "Draining deletes this container's pod and keeps it from being created again. On backends it follows the\nnode's drain annotation; a value set by hand stays while the node has no such annotation.",
           "optional": true
         },
         {

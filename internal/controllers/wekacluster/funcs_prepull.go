@@ -7,13 +7,12 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weka/go-weka-observability/instrumentation"
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
-	"github.com/weka/weka-operator/pkg/weka-k8s-api/util"
 	"golang.org/x/sync/errgroup"
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/resources"
+	"github.com/weka/weka-operator/internal/services"
 	util2 "github.com/weka/weka-operator/pkg/util"
 )
 
@@ -53,10 +52,12 @@ func (r *wekaClusterReconcilerLoop) handleImagePrePull(ctx context.Context) erro
 			logger.Info("Pre-pull already completed for role, skipping", "role", role)
 			return nil
 		}
+		// GetSettings panics on an unusable configuration, which only the reconcile goroutine recovers from.
+		scheduling := services.GetSettings(ctx).Scheduling
 		// Launch goroutine for role
 		g.Go(func(role string) func() error {
 			return func() error {
-				err := r.handleImagePrePullForRole(ctx, role)
+				err := r.handleImagePrePullForRole(ctx, role, scheduling)
 				if err != nil {
 					logger.Error(err, "Failed to handle image pre-pull for role", "role", role)
 					return err
@@ -75,7 +76,7 @@ func (r *wekaClusterReconcilerLoop) handleImagePrePull(ctx context.Context) erro
 	return nil
 }
 
-func (r *wekaClusterReconcilerLoop) handleImagePrePullForRole(ctx context.Context, role string) error {
+func (r *wekaClusterReconcilerLoop) handleImagePrePullForRole(ctx context.Context, role string, scheduling services.SchedulingSettings) error {
 	ctx, logger := instrumentation.CreateLogSpan(ctx, "handleImagePrePullForRole", "role", role)
 	defer logger.End()
 
@@ -87,12 +88,10 @@ func (r *wekaClusterReconcilerLoop) handleImagePrePullForRole(ctx context.Contex
 	)
 
 	nodeSelector := cluster.GetNodeSelectorForRole(role)
-	// This list is both the node filter (GetTargetNodes) and the pre-pull pod's own tolerations. Backend
-	// roles never tolerate a cordon, so a cordon toleration reaching it from the cluster spec would pre-pull
-	// onto nodes no backend pod may then be created on.
-	tolerations := resources.WithoutCordonTolerations(
-		util.ExpandTolerations([]corev1.Toleration{}, cluster.Spec.Tolerations, cluster.Spec.RawTolerations),
-	)
+	// This list is both the node filter (GetTargetNodes) and the pre-pull pod's own tolerations. Backends
+	// tolerate a cordon only by policy, so a cordon toleration from the cluster spec would pre-pull onto
+	// nodes no backend pod may then be created on.
+	tolerations := resources.BackendTolerations(nil, cluster, scheduling)
 
 	payload := &operations.PrePullImagePayload{
 		TargetImage:     cluster.Spec.Image,

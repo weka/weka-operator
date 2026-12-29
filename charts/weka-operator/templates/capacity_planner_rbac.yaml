@@ -32,7 +32,7 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["weka.weka.io"]
-    resources: ["wekaclusters", "wekacontainers", "wekaclusters/status", "wekacontainers/status"]
+    resources: ["wekaclusters", "wekacontainers", "wekapolicies", "wekaclusters/status", "wekacontainers/status"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]

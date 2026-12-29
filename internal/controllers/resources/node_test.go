@@ -3,8 +3,11 @@ package resources
 import (
 	"testing"
 
+	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/weka/weka-operator/internal/services"
 )
 
 func readyNode(name string) *corev1.Node {
@@ -161,5 +164,36 @@ func TestNodeIneligibleReason(t *testing.T) {
 				t.Errorf("NodeIneligibleReason(n1) = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSplitMatchingNodesDraining(t *testing.T) {
+	scheduling := services.SchedulingSettings{BackendsDrainAnnotation: "weka.io/drain-backends"}
+	draining, undrained := readyNode("draining"), readyNode("undrained")
+	draining.Annotations = map[string]string{scheduling.BackendsDrainAnnotation: "true"}
+	undrained.Annotations = map[string]string{scheduling.BackendsDrainAnnotation: "false"}
+	nodes := []corev1.Node{*draining, *undrained}
+
+	for mode, want := range map[string]int{weka.WekaContainerModeDrive: 1, weka.WekaContainerModeClient: 2, weka.WekaContainerModeAdhocOp: 2} {
+		container := &weka.WekaContainer{Spec: weka.WekaContainerSpec{Mode: mode}}
+		if eligible, _ := SplitMatchingNodes(nodes, container, scheduling); len(eligible) != want {
+			t.Errorf("%s: eligible = %d, want %d", mode, len(eligible), want)
+		}
+		if eligible, _ := SplitMatchingNodes(nodes, container, services.SchedulingSettings{}); len(eligible) != 2 {
+			t.Errorf("%s with draining disabled: eligible = %d, want 2", mode, len(eligible))
+		}
+	}
+}
+
+func TestParseDrainAnnotation(t *testing.T) {
+	type result struct{ drain, valid bool }
+	for value, want := range map[string]result{
+		"true": {true, true}, "True": {true, true}, "1": {true, true}, "YES": {true, true},
+		"false": {false, true}, "FALSE": {false, true}, "0": {false, true}, "No": {false, true},
+		"": {}, "on": {}, "2": {}, " true": {},
+	} {
+		if drain, valid := ParseDrainAnnotation(value); (result{drain, valid}) != want {
+			t.Errorf("ParseDrainAnnotation(%q) = %t, %t, want %+v", value, drain, valid, want)
+		}
 	}
 }

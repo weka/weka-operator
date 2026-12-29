@@ -23,6 +23,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/factory"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -373,13 +374,14 @@ func (r *wekaClusterReconcilerLoop) collectDaemonsetInput(ctx context.Context) (
 	}
 	in.live, in.deleting = r.containersByMode()
 
-	tolerations := resources.GetWekaPodTolerationsForCluster(cluster)
+	scheduling := services.GetSettings(ctx).Scheduling
+	tolerations := resources.GetWekaPodTolerationsForCluster(cluster, scheduling)
 	add := func(list []v1.Node, role string) {
 		for i := range list {
 			node := &list[i]
 			n, seen := in.nodes[node.Name]
 			if !seen {
-				n.ineligible = resources.NodeIneligibleReason(node, tolerations)
+				n.ineligible = resources.BackendIneligibleReason(node, tolerations, scheduling)
 				if n.ineligible == "" && cluster.Spec.FailureDomain != nil && allocator.ResolveNodeFDValue(node, cluster.Spec.FailureDomain) == "" {
 					n.ineligible = "missing FD label"
 				}

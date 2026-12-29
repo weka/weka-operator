@@ -74,7 +74,7 @@ func (r *containerReconcilerLoop) NodeIsAwsProvider() bool {
 // node-agent IMDS-based watcher, running centrally from the operator instead of per-node.
 //
 // It is a no-op unless: this is a backend container; the node is known and is on AWS; there is a
-// local termination signal (node cordoned or pod terminating); and DescribeInstance reports the
+// local termination signal (node cordoned, pod terminating or container draining); and DescribeInstance reports the
 // instance is actually held (Terminating:Wait). All AWS errors
 // fail open (logged, reconcile continues) so a transient AWS outage never blocks the reconcile loop.
 //
@@ -102,7 +102,9 @@ func (r *containerReconcilerLoop) reconcileAwsTerminationLifecycle(ctx context.C
 	}
 	hookName := awslib.LifecycleHookName
 
-	localTerminationSignal := r.node.Spec.Unschedulable || (r.pod != nil && r.pod.DeletionTimestamp != nil)
+	// draining: its pod is already gone and no cordon is needed, so nothing else would release the hook
+	localTerminationSignal := r.node.Spec.Unschedulable || r.container.Spec.Draining ||
+		(r.pod != nil && r.pod.DeletionTimestamp != nil)
 	if !localTerminationSignal {
 		return nil
 	}

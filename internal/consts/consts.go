@@ -63,6 +63,13 @@ const (
 
 	// AnnotationSignDrivesHash stores a hash of signed drives, used to detect when re-signing is needed.
 	AnnotationSignDrivesHash = "weka.io/sign-drives-hash"
+
+	// AnnotationDrainBackends is the default name of the node annotation that drains backends from a node.
+	AnnotationDrainBackends = "weka.io/drain-backends"
+
+	// AnnotationDrainingByNode marks a WekaContainer whose spec.draining was turned on from its node's
+	// drain annotation, so it is turned off again when that annotation goes away.
+	AnnotationDrainingByNode = "weka.io/draining-by-node"
 )
 
 // WekaCluster annotation keys.

@@ -1055,6 +1055,11 @@ spec:
                 type: object
               dpdkBaseMemoryMb:
                 type: integer
+              draining:
+                description: |-
+                  Draining deletes this container's pod and keeps it from being created again. On backends it follows the
+                  node's drain annotation; a value set by hand stays while the node has no such annotation.
+                type: boolean
               driveCapacity:
                 description: |-
                   DriveCapacity specifies the capacity (in GiB) per virtual drive, indicates this container uses shared drives via SSD proxy.

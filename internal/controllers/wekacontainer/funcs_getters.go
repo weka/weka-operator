@@ -466,6 +466,12 @@ func (r *containerReconcilerLoop) pickMatchingNode(ctx context.Context) (*v1.Nod
 	if len(nodes) == 0 {
 		return nil, errors.New("no matching nodes found")
 	}
+	r.drainingNodes = nil
+	for i := range nodes {
+		if resources.NodeDrainsBackends(&nodes[i], r.scheduling) {
+			r.drainingNodes = append(r.drainingNodes, nodes[i].Name)
+		}
+	}
 	eligible, ineligible := resources.SplitMatchingNodes(nodes, r.container, r.scheduling)
 	if len(eligible) == 0 {
 		err = errors.Errorf("none of the %d nodes matching the nodeSelector and affinity is ready, schedulable and tolerated", len(ineligible))

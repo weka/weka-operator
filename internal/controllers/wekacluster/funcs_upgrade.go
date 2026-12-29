@@ -478,6 +478,9 @@ func (r *wekaClusterReconcilerLoop) HandleSpecUpdates(ctx context.Context) error
 		}
 
 		newAnnotations := resources.FilterKubectlAnnotations(cluster.GetAnnotationsForRole(role))
+		if marker, ok := container.Annotations[consts.AnnotationDrainingByNode]; ok {
+			newAnnotations = util.MergeMaps(newAnnotations, map[string]string{consts.AnnotationDrainingByNode: marker})
+		}
 		if !util.NewHashableMap(newAnnotations).Equals(util.NewHashableMap(container.Annotations)) {
 			container.Annotations = newAnnotations
 		}

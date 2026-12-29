@@ -18,6 +18,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/operations"
 	"github.com/weka/weka-operator/internal/controllers/utils"
 	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/kubernetes"
 	"github.com/weka/weka-operator/pkg/util"
 )
@@ -59,6 +60,7 @@ func (r *wekaClusterReconcilerLoop) planClusterCapacity(ctx context.Context) (*c
 	var proxySkips map[string]string
 	if buildInventory == nil {
 		col := inventory.NewCollector(r.getClient())
+		col.Scheduling = services.GetSettings(ctx).Scheduling
 		proxySkips, err = r.proxyPlacementSkips(ctx)
 		if err != nil {
 			return nil, err

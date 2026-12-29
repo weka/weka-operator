@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/pkg/util"
 )
 
@@ -86,9 +87,13 @@ type ContainerHealthSettings struct {
 // SchedulingSettings holds the operator-wide settings for where operator-managed pods may run.
 type SchedulingSettings struct {
 	// TolerateCordon lets clients and the node-local pods they depend on keep running and keep
-	// being created on a cordoned node. Backends never tolerate the cordon regardless.
+	// being created on a cordoned node. It does not apply to backends.
 	TolerateCordon     bool
 	ClientsTolerateAll bool
+	// BackendsTolerateCordon is the same for WekaCluster containers and everything they need.
+	BackendsTolerateCordon bool
+	// BackendsDrainAnnotation is the node annotation that drains backends; empty disables draining.
+	BackendsDrainAnnotation string
 }
 
 // CordonTolerant reports whether client-lifecycle pods may run on cordoned nodes.
@@ -151,7 +156,8 @@ func DefaultConfigurationSettings() ConfigurationSettings {
 			SystemicFailureThreshold: 80,
 		},
 		Scheduling: SchedulingSettings{
-			TolerateCordon: false,
+			TolerateCordon:          false,
+			BackendsDrainAnnotation: consts.AnnotationDrainBackends,
 		},
 		PodRotation: PodRotationSettings{
 			Enabled: false,
@@ -255,6 +261,14 @@ func SettingsFromPayload(payload *weka.ConfigurationPayload) ConfigurationSettin
 	}
 	if payload.Scheduling != nil && payload.Scheduling.ClientsTolerateAll != nil {
 		resolved.Scheduling.ClientsTolerateAll = *payload.Scheduling.ClientsTolerateAll
+	}
+	if s := payload.Scheduling; s != nil {
+		if s.BackendsTolerateCordon != nil {
+			resolved.Scheduling.BackendsTolerateCordon = *s.BackendsTolerateCordon
+		}
+		if s.BackendsDrainAnnotation != nil {
+			resolved.Scheduling.BackendsDrainAnnotation = *s.BackendsDrainAnnotation
+		}
 	}
 
 	if payload.ContainerHealth != nil && payload.ContainerHealth.UnreachableTimeout != nil {
@@ -500,6 +514,14 @@ func ResolveConfigurationSettings(ctx context.Context, c client.Reader) (Configu
 		logger.Error(err, "Cannot resolve the operator namespace, configuration is unavailable")
 		return ConfigurationSettings{}, err
 	}
+	return LoadConfigurationSettings(ctx, c, namespace)
+}
+
+// LoadConfigurationSettings is ResolveConfigurationSettings for a caller that runs outside the operator
+// pod and names the operator namespace itself.
+func LoadConfigurationSettings(ctx context.Context, c client.Reader, namespace string) (ConfigurationSettings, error) {
+	ctx, logger := instrumentation.CreateLogSpan(ctx, "LoadConfigurationSettings")
+	defer logger.End()
 
 	policyList := &weka.WekaPolicyList{}
 	if err := c.List(ctx, policyList, &client.ListOptions{Namespace: namespace}); err != nil {

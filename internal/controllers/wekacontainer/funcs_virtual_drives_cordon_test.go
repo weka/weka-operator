@@ -17,28 +17,29 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/weka/weka-operator/internal/config"
+	"github.com/weka/weka-operator/internal/services"
 )
 
-// On a cordoned node whose ssdproxy has no pod, or one never placed, VD removal waits and tells the user how
-// to choose: uncordon, or skipVirtualDrivesRemoval.
-func TestRemoveVirtualDrivesOnCordonedNodeWithoutProxyPod(t *testing.T) {
+func TestRemoveVirtualDrivesBlockedWithoutProxyPod(t *testing.T) {
 	prevNs := config.Config.OperatorPodNamespace
 	config.Config.OperatorPodNamespace = "operator"
 	t.Cleanup(func() { config.Config.OperatorPodNamespace = prevNs })
 
 	for _, tc := range []struct {
-		name                 string
-		unboundPod, notFound bool
+		name                              string
+		unboundPod, neverPlaced, draining bool
 	}{
 		{name: "no pod"},
 		{name: "unbound pod", unboundPod: true},
-		{name: "proxy re-created, never placed", notFound: true},
+		{name: "proxy re-created, never placed", neverPlaced: true},
+		{name: "draining proxy", draining: true},
+		{name: "draining proxy, never placed", draining: true, neverPlaced: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testProxyPodMissing(t, tc.unboundPod, tc.notFound) })
+		t.Run(tc.name, func(t *testing.T) { testProxyPodMissing(t, tc.unboundPod, tc.neverPlaced, tc.draining) })
 	}
 }
 
-func testProxyPodMissing(t *testing.T, unboundPod, notFound bool) {
+func testProxyPodMissing(t *testing.T, unboundPod, neverPlaced, draining bool) {
 	scheme := runtime.NewScheme()
 	if err := weka.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -48,10 +49,10 @@ func testProxyPodMissing(t *testing.T, unboundPod, notFound bool) {
 	}
 	proxy := &weka.WekaContainer{
 		ObjectMeta: metav1.ObjectMeta{Name: "weka-drives-proxy-n1", Namespace: "operator", Labels: map[string]string{"weka.io/mode": weka.WekaContainerModeSSDProxy}},
-		Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeSSDProxy, NodeAffinity: "n1"},
+		Spec:       weka.WekaContainerSpec{Mode: weka.WekaContainerModeSSDProxy, NodeAffinity: "n1", Draining: draining},
 		Status:     weka.WekaContainerStatus{NodeAffinity: "n1", Status: weka.PodTerminating},
 	}
-	if notFound {
+	if neverPlaced {
 		proxy.Status = weka.WekaContainerStatus{}
 	}
 	objs := []client.Object{proxy}
@@ -77,6 +78,12 @@ func testProxyPodMissing(t *testing.T, unboundPod, notFound bool) {
 		node: &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1.NodeSpec{Unschedulable: true}},
 	}
 
+	state := "cordoned"
+	if draining {
+		state = "end the drain"
+		r.scheduling = services.SchedulingSettings{BackendsTolerateCordon: true}
+	}
+
 	err := r.RemoveVirtualDrives(context.Background())
 	var wait *lifecycle.WaitError
 	if !errors.As(err, &wait) {
@@ -84,7 +91,7 @@ func testProxyPodMissing(t *testing.T, unboundPod, notFound bool) {
 	}
 	select {
 	case event := <-recorder.Events:
-		for _, want := range []string{"VirtualDrivesRemovalBlocked", "cordoned", "skipVirtualDrivesRemoval"} {
+		for _, want := range []string{"VirtualDrivesRemovalBlocked", state, "skipVirtualDrivesRemoval"} {
 			if !strings.Contains(event, want) {
 				t.Errorf("event = %q, want it to contain %q", event, want)
 			}

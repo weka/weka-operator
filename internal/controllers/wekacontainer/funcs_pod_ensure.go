@@ -317,13 +317,17 @@ func (r *containerReconcilerLoop) handleImageMismatch(ctx context.Context) error
 // clientsTolerateAll's operator: Exists floats, and the Node controller's label keeps it off dead nodes. Without
 // the flag, the drivers builder and dist and their ad-hoc helpers are pinned to the eligible node picked, because
 // a drivers policy often tolerates every taint and a helper copies its parent's catch-all tolerations. Any other
-// container is left to the scheduler.
+// container is left to the scheduler. The scheduler cannot see annotations, so a backend pod also excludes by
+// name the nodes that drain backends.
 func (r *containerReconcilerLoop) constrainPickedPlacement(pod *v1.Pod, nodeName string) {
 	switch {
 	case resources.ToleratesAll(r.container, r.scheduling):
 		resources.ExcludeNotReadyNodes(pod.Spec.Affinity)
 	case r.isDriversOrHelper():
 		resources.PinToNode(pod.Spec.Affinity, nodeName)
+	}
+	if resources.IsClusterBackend(r.container) {
+		resources.ExcludeNodes(pod.Spec.Affinity, r.drainingNodes)
 	}
 }
 

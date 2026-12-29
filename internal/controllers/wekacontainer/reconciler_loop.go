@@ -73,9 +73,11 @@ type containerReconcilerLoop struct {
 	nodeAffinityLock LockMap
 	node             *v1.Node
 	pickedNode       *v1.Node
-	wekaClient       *weka.WekaClient
-	targetCluster    *weka.WekaCluster
-	MetricsService   kubernetes.KubeMetricsService
+	// names of the candidate nodes that drain backends, set along with pickedNode
+	drainingNodes  []string
+	wekaClient     *weka.WekaClient
+	targetCluster  *weka.WekaCluster
+	MetricsService kubernetes.KubeMetricsService
 	// field used in cases when we can assume current container
 	// is in deletion process or its node is not available
 	clusterContainers []*weka.WekaContainer

@@ -397,9 +397,21 @@ func TestPlanDaemonsetPairedFlag(t *testing.T) {
 	}
 }
 
+// useSettings resolves the operator configuration to the defaults for the duration of the test.
+func useSettings(t *testing.T) {
+	t.Helper()
+	prevNs := globalconfig.Config.OperatorPodNamespace
+	globalconfig.Config.OperatorPodNamespace = "weka-operator-system"
+	t.Cleanup(func() { globalconfig.Config.OperatorPodNamespace = prevNs })
+	if err := services.RefreshSettings(context.Background(), newFakeClient(t)); err != nil {
+		t.Fatalf("RefreshSettings: %v", err)
+	}
+}
+
 // dsGlueLoop builds a cluster that acts as a daemonset over nodes labeled t=1, with the given drive counts.
 func dsGlueLoop(t *testing.T, nodeDrives map[string]int, formed bool, containers ...*weka.WekaContainer) *wekaClusterReconcilerLoop {
 	t.Helper()
+	useSettings(t)
 	prevMax, prevRatio := globalconfig.Config.CapacityPlanner.MaxCoresPerContainer, globalconfig.Config.CapacityPlanner.FullDrivesComputeToDriveCoreRatio
 	globalconfig.Config.CapacityPlanner.MaxCoresPerContainer, globalconfig.Config.CapacityPlanner.FullDrivesComputeToDriveCoreRatio = 19, 2.0
 	t.Cleanup(func() {
@@ -988,5 +1000,31 @@ func TestPlanDaemonsetExistingContainerCapacity(t *testing.T) {
 	}
 	if _, drives := tlc(node(true, 1000), own("b")); drives != 1 {
 		t.Errorf("numDrives = %d, want 1 (lowered to what the node can give)", drives)
+	}
+}
+
+// A node asking to drain backends takes no new daemonset containers.
+func TestCollectDaemonsetInputDrainingNode(t *testing.T) {
+	loop := dsGlueLoop(t, map[string]int{"n1": 4, "n2": 4}, true)
+	node := &corev1.Node{}
+	if err := loop.getClient().Get(context.Background(), client.ObjectKey{Name: "n2"}, node); err != nil {
+		t.Fatal(err)
+	}
+	node.Annotations[consts.AnnotationDrainBackends] = "true"
+	if err := loop.getClient().Update(context.Background(), node); err != nil {
+		t.Fatal(err)
+	}
+	in, err := loop.collectDaemonsetInput(context.Background())
+	if err != nil {
+		t.Fatalf("collectDaemonsetInput: %v", err)
+	}
+	p := planDaemonset(in)
+	if p.ineligible["n2"] != "draining backends" {
+		t.Errorf("ineligible = %v, want n2 draining backends", p.ineligible)
+	}
+	for _, tg := range p.targets {
+		if tg.node == "n2" {
+			t.Errorf("unexpected target on the draining node: %+v", tg)
+		}
 	}
 }

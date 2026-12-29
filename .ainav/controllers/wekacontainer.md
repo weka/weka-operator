@@ -23,7 +23,7 @@ Container states and their flow files:
 | `resources/pod_compare.go` | `DiffPods` (outdated-pod compare) |
 | `funcs_pod_outdated.go` | `checkPodOutdated`, `rotateOutdatedPod`, `clearPodOutdated`, `podOutdatedDiff` |
 | `funcs_pod_readiness.go` | `waitPodReady`: readiness gates (image apply, `clearPodOutdated`) |
-| `funcs_pod_termination.go` | Pod shutdown handling |
+| `funcs_pod_termination.go`, `funcs_drain.go` | Pod shutdown, drain |
 | `funcs_drivers.go` | Driver loading state |
 | `funcs_drives.go` | Drive management |
 | `funcs_cluster_joining.go` | Cluster join process |

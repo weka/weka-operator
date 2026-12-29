@@ -73,6 +73,7 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		&lifecycle.SimpleStep{
 			Run: r.refreshPod,
 		},
+		r.syncDrainingStep(),
 	}
 
 	metricsSteps := MetricsSteps(r)
@@ -176,6 +177,15 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			},
 		},
 		&lifecycle.SimpleStep{
+			Name: "DeletePodOnDrain",
+			Run:  r.deletePodOnDrain,
+			Predicates: lifecycle.Predicates{
+				r.isDraining,
+				lifecycle.IsNotFunc(r.PodNotSet),
+				r.podNotTerminating,
+			},
+		},
+		&lifecycle.SimpleStep{
 			Run: r.handlePodTermination,
 			Predicates: lifecycle.Predicates{
 				lifecycle.IsNotFunc(r.PodNotSet),
@@ -196,6 +206,16 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			Predicates: lifecycle.Predicates{
 				r.container.IsTelemetry,
 			},
+		},
+		&lifecycle.SimpleStep{
+			// ends the pass, so nothing below recreates the pod; the cleanup of sidecars without a neighbor stays above
+			Name: "HoldDrained",
+			Run:  r.holdDrained,
+			Predicates: lifecycle.Predicates{
+				r.isDraining,
+				r.PodNotSet,
+			},
+			FinishOnSuccess: true,
 		},
 		&lifecycle.SimpleStep{
 			// let drivers being re-built if node with drivers container is not found
@@ -237,6 +257,7 @@ func ActiveStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			Run: r.handleImageMismatch,
 			Predicates: lifecycle.Predicates{
 				lifecycle.IsNotFunc(r.PodNotSet),
+				lifecycle.IsNotFunc(r.isDraining), // a draining ssdproxy may still serve drives, its pod would not be recreated
 			},
 			SkipStepStateCheck: true,
 		},

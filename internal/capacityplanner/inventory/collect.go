@@ -23,6 +23,7 @@ import (
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/controllers/utils"
 	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/discovery"
 )
 
@@ -34,6 +35,8 @@ type Collector struct {
 	// ProxySkips maps a node to why no new drive capacity may be placed on it (ProxyPlacementSkips);
 	// nil places on every node.
 	ProxySkips map[string]string
+	// Scheduling is the operator's scheduling configuration; it decides which nodes can take new containers.
+	Scheduling services.SchedulingSettings
 }
 
 // NewCollector returns a Collector backed by the given client.
@@ -211,7 +214,7 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 		return nil, nil, nil, fmt.Errorf("NodeInventory: %w", err)
 	}
 
-	tolerations := resources.GetWekaPodTolerationsForCluster(cluster)
+	tolerations := resources.GetWekaPodTolerationsForCluster(cluster, c.Scheduling)
 
 	// Nodes hosting THIS cluster's drive container being deleted: excluded from existingDrives, so its
 	// TLC/QLC capacity is freed — but while its pod lives, cores/hugepages/memory stay charged via
@@ -286,7 +289,7 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 			ReclaimableCPU:            freedCPU - cpu,
 			ReclaimableHugepagesMiB:   freedHugepagesMiB - hugepagesMiB,
 			ReclaimableMemoryMiB:      freedMemoryMiB - memoryMiB,
-			IneligibleReason:          resources.NodeIneligibleReason(node, tolerations),
+			IneligibleReason:          resources.BackendIneligibleReason(node, tolerations, c.Scheduling),
 			TlcDisksGiB:               tlcDisks,
 			QlcDisksGiB:               qlcDisks,
 			DisksKnown:                disksKnown,
@@ -311,7 +314,7 @@ func (c Collector) nodeInventoryFromLists(ctx context.Context, cluster *weka.Wek
 			AvailableMemoryMiB:    memoryMiB,
 			IsHt:                  topo.IsHt,
 			FullPcpusOnly:         topo.FullPcpusOnly,
-			IneligibleReason:      resources.NodeIneligibleReason(node, tolerations),
+			IneligibleReason:      resources.BackendIneligibleReason(node, tolerations, c.Scheduling),
 		})
 	}
 
