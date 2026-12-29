@@ -191,6 +191,19 @@ func TestCreateBucketErrors(t *testing.T) {
 		t.Fatal("invalid requests must not create buckets")
 	}
 
+	// A filesystem that does not exist is final: COSI must not retry it forever.
+	_, err = e.p.DriverCreateBucket(e.ctx, &cosi.DriverCreateBucketRequest{BucketId: "new-bucket", Parameters: map[string]string{"filesystem": wekatest.MissingFS}})
+	wantCode(t, err, codes.InvalidArgument)
+	if !strings.Contains(err.Error(), wekatest.MissingFS) || strings.Contains(err.Error(), "The given filesystem") {
+		t.Fatalf("status should name the class's filesystem, not carry WEKA's message: %v", err)
+	}
+
+	// Without a filesystem in the class, a missing filesystem is WEKA's S3 default: a cluster
+	// fault, retried until fixed.
+	e.weka.FailClass["createS3Bucket"] = "FilesystemDoesNotExistException"
+	_, err = e.p.DriverCreateBucket(e.ctx, &cosi.DriverCreateBucketRequest{BucketId: "new-bucket"})
+	wantCode(t, err, codes.Internal)
+
 	e.weka.Fail["createS3Bucket"] = true
 	_, err = e.p.DriverCreateBucket(e.ctx, &cosi.DriverCreateBucketRequest{BucketId: "new-bucket"})
 	wantCode(t, err, codes.Internal)
@@ -246,6 +259,11 @@ func TestDeleteBucket(t *testing.T) {
 	e.weka.Buckets[claim].NotEmpty = true
 	_, err := e.p.DriverDeleteBucket(e.ctx, &cosi.DriverDeleteBucketRequest{BucketId: id})
 	wantCode(t, err, codes.FailedPrecondition)
+
+	// A filesystem removed on WEKA is retried on delete, so the Bucket can still go once WEKA is fixed.
+	e.weka.FailClass["destroyS3Bucket"] = "FilesystemDoesNotExistException"
+	_, err = e.p.DriverDeleteBucket(e.ctx, &cosi.DriverDeleteBucketRequest{BucketId: id})
+	wantCode(t, err, codes.Internal)
 
 	e.weka.Buckets[claim].NotEmpty = false
 	for range 2 { // second call: already gone → OK

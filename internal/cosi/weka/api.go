@@ -159,4 +159,10 @@ func IsBucketNameTaken(err error) bool { return hasS3Code(err, "InvalidBucketNam
 // IsBucketNotEmpty: the bucket still holds objects or versions.
 func IsBucketNotEmpty(err error) bool { return hasS3Code(err, "BucketNotEmpty") }
 
+// IsFilesystemMissing reports a createS3Bucket error for a filesystem that does not exist.
+func IsFilesystemMissing(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Class == "FilesystemDoesNotExistException"
+}
+
 func isUserExists(err error) bool { return hasMessage(err, "UserCreationFailed", "already in use") }

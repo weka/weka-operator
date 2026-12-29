@@ -39,6 +39,8 @@ type Server struct {
 	Keys               map[string]string // user -> secret key
 	// Fail makes the next call of a method fail with an internal error.
 	Fail map[string]bool
+	// FailClass makes the next call of a method fail with the given WEKA exception class.
+	FailClass map[string]string
 	// SkipQuota makes createS3Bucket ignore hard_quota, like a crash between bucket and quota.
 	SkipQuota bool
 
@@ -52,13 +54,16 @@ type Server struct {
 	tokens int
 }
 
+// MissingFS is a filesystem name createS3Bucket rejects as not existing, as WEKA does.
+const MissingFS = "no-such-fs"
+
 // New starts a fake cluster with user Username, password "secret".
 func New() *Server {
 	s := &Server{
 		GUID: "11111111-2222-3333-4444-555555555555", OrgID: "OrgId<0>", APIMinor: 8, ExpiresIn: 300, Password: "secret",
 		Buckets: map[string]*Bucket{}, OtherTenantBuckets: map[string]bool{}, Users: map[string]bool{},
 		Policies: map[string]string{}, Attached: map[string]string{}, Keys: map[string]string{},
-		Fail: map[string]bool{}, eos: map[string][]byte{},
+		Fail: map[string]bool{}, FailClass: map[string]string{}, eos: map[string][]byte{},
 	}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
 	return s
@@ -145,6 +150,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		write(nil, classErr("InternalError", "secret backend detail"))
 		return
 	}
+	if class := s.FailClass[req.Method]; class != "" {
+		delete(s.FailClass, req.Method)
+		write(nil, classErr(class, "secret backend detail"))
+		return
+	}
 	str := func(k string) string { v, _ := req.Params[k].(string); return v }
 
 	switch req.Method {
@@ -185,6 +195,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.Buckets[name] != nil {
 			write(nil, s3Err("BucketAlreadyOwnedByYou"))
+			return
+		}
+		if str("fs_name") == MissingFS {
+			write(nil, classErr("FilesystemDoesNotExistException", `The given filesystem "`+MissingFS+`" does not exist.`))
 			return
 		}
 		b := &Bucket{FS: str("fs_name")}
