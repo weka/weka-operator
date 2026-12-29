@@ -553,10 +553,11 @@ func (r *containerReconcilerLoop) updateProxyModeAnnotations(ctx context.Context
 	// opResult.ProxyDrives. Existing entries merge field-wise via domain.MergeSharedDriveInfo
 	// rather than being overwritten, so an agent that fails to report Model never erases a
 	// persisted Model and silently disarms model-based overrides.
-	newDrivesFound := 0
+	newDrivesFound, noSerial := 0, 0
 	for _, drive := range opResult.ProxyDrives {
 		if drive.Serial == "" {
-			continue // skip drives without serial
+			noSerial++ // shared drives are keyed by serial
+			continue
 		}
 		if existing, exists := drivesBySerial[drive.Serial]; exists {
 			drivesBySerial[drive.Serial] = domain.MergeSharedDriveInfo(existing, drive)
@@ -610,6 +611,23 @@ func (r *containerReconcilerLoop) updateProxyModeAnnotations(ctx context.Context
 		for _, idx := range unmatchedRules {
 			rule := rules[idx]
 			logger.Warn("Drive type override rule matched no drive", "ruleIndex", idx, "model", rule.Model, "capacityGiB", rule.CapacityGiB, "serial", rule.Serial, "type", rule.Type)
+		}
+	}
+
+	if noSerial > 0 {
+		msg := fmt.Sprintf("%d signed proxy drive(s) on node %s have no serial (weka-sign-drive reported none and the disk scan found none) and are not recorded as shared drives",
+			noSerial, node.Name)
+		// Same trap as the incomplete kernel view below: an empty annotation plus a fresh sign-drives
+		// hash would mark the node signed with zero capacity, and later runs would skip it.
+		if len(mergedDrives) == 0 {
+			err = fmt.Errorf("%s; refusing to persist an empty %s annotation and a fresh %s", msg, consts.AnnotationSharedDrives, consts.AnnotationSignDrivesHash)
+			if eventErr := r.RecordEvent(v1.EventTypeWarning, "ProxyDrivesWithoutSerial", consts.ActionSignDrives, err.Error()); eventErr != nil {
+				logger.Warn("Failed to record ProxyDrivesWithoutSerial event", "error", eventErr)
+			}
+			return err
+		}
+		if eventErr := r.RecordEvent(v1.EventTypeWarning, "ProxyDrivesWithoutSerial", consts.ActionSignDrives, msg); eventErr != nil {
+			logger.Warn("Failed to record ProxyDrivesWithoutSerial event", "error", eventErr)
 		}
 	}
 

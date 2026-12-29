@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -650,4 +652,70 @@ func TestProcessResultsFeatureFlags(t *testing.T) {
 			t.Fatal("cache must stay empty")
 		}
 	})
+}
+
+// TestUpdateProxyModeAnnotations_DrivesWithoutSerial covers signed proxy drives that come back with no
+// serial (weka-sign-drive on OCI SCSI block volumes): they cannot be keyed, so a run where none can be
+// recorded must fail visibly instead of writing an empty annotation, and a partial run must warn.
+func TestUpdateProxyModeAnnotations_DrivesWithoutSerial(t *testing.T) {
+	t.Run("none recordable: error, nothing persisted", func(t *testing.T) {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node1", Annotations: map[string]string{}}}
+		r, c := newProxyModeTestLoop(t, node)
+		rec := events.NewFakeRecorder(10)
+		r.Recorder = rec
+		opResult := &operations.DriveNodeResults{
+			KernelViewComplete: true,
+			RawDrives:          []operations.DriveRawInfo{{SerialId: "SN1"}},
+			ProxyDrives:        []domain.SharedDriveInfo{{Serial: "", PhysicalUUID: "u1", CapacityGiB: 100, Type: "TLC"}},
+		}
+		err := r.updateProxyModeAnnotations(context.Background(), node, opResult)
+		if err == nil || !strings.Contains(err.Error(), "have no serial") {
+			t.Fatalf("expected a no-serial error, got %v", err)
+		}
+		got := &corev1.Node{}
+		if err := c.Get(context.Background(), client.ObjectKey{Name: "node1"}, got); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range []string{consts.AnnotationSharedDrives, consts.AnnotationSignDrivesHash} {
+			if _, ok := got.Annotations[a]; ok {
+				t.Errorf("%s persisted; a later sign-drives run would skip the node", a)
+			}
+		}
+		if e := nextEvent(rec); !strings.Contains(e, "ProxyDrivesWithoutSerial") {
+			t.Errorf("event = %q, want ProxyDrivesWithoutSerial", e)
+		}
+	})
+
+	t.Run("some recordable: recorded, with a warning", func(t *testing.T) {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node1", Annotations: map[string]string{}}}
+		r, c := newProxyModeTestLoop(t, node)
+		rec := events.NewFakeRecorder(10)
+		r.Recorder = rec
+		opResult := &operations.DriveNodeResults{
+			KernelViewComplete: true,
+			RawDrives:          []operations.DriveRawInfo{{SerialId: "SN1"}, {SerialId: "SN2"}},
+			ProxyDrives: []domain.SharedDriveInfo{
+				{Serial: "SN1", PhysicalUUID: "u1", CapacityGiB: 100, Type: "TLC"},
+				{Serial: "", PhysicalUUID: "u2", CapacityGiB: 100, Type: "TLC"},
+			},
+		}
+		if err := r.updateProxyModeAnnotations(context.Background(), node, opResult); err != nil {
+			t.Fatalf("updateProxyModeAnnotations returned error: %v", err)
+		}
+		if tlc, _ := capacityResources(t, c, "node1"); tlc != 100 {
+			t.Errorf("TLC capacity = %d, want 100 from the drive with a serial", tlc)
+		}
+		if e := nextEvent(rec); !strings.Contains(e, "Warning ProxyDrivesWithoutSerial") || !strings.Contains(e, "1 signed proxy drive(s)") {
+			t.Errorf("event = %q, want a ProxyDrivesWithoutSerial warning for 1 drive", e)
+		}
+	})
+}
+
+func nextEvent(rec *events.FakeRecorder) string {
+	select {
+	case e := <-rec.Events:
+		return e
+	default:
+		return ""
+	}
 }

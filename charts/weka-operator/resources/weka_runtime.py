@@ -620,6 +620,18 @@ async def get_drives_with_sign_tool(use_proxy_socket: bool = False) -> Dict[str,
     return drives
 
 
+async def sign_tool_serial(hardware: dict, path: str) -> str:
+    """
+    A drive's serial from weka-sign-drive hardware info. It reports none for some SCSI devices (OCI block
+    volumes), so fall back to the disk scan's serial: shared drives and the already-signed exclusion list
+    are keyed by it, and a drive missing there could be re-signed while in use.
+    """
+    serial = hardware.get('serial_number') or ''
+    if not serial and path:
+        serial = await get_device_serial_id(path)
+    return serial
+
+
 async def get_drives_with_cluster_guid(use_proxy_socket: bool = False) -> dict:
     """
     Get all drives from weka-sign-drive list and return dict mapping serial -> path
@@ -634,8 +646,8 @@ async def get_drives_with_cluster_guid(use_proxy_socket: bool = False) -> dict:
         for device in await _list_devices_with_sign_tool(use_proxy_socket):
             hardware = device.get('hardware', {})
             weka_info = device.get('weka_info') or {}
-            serial = hardware.get('serial_number')
             path = device.get('path')
+            serial = await sign_tool_serial(hardware, path)
             cluster_guid = weka_info.get('cluster_guid')
 
             if serial and path and cluster_guid:
@@ -1341,11 +1353,11 @@ async def list_weka_proxy_drives_with_sign_tool():
 
                 # Get serial number from hardware info
                 hardware = device_data.get('hardware', {})
-                serial = hardware.get('serial_number', '')
                 iu_size = hardware.get('iu_size', 0)
+                device_path = device_data.get('path', '')
+                serial = await sign_tool_serial(hardware, device_path)
 
                 # Get model from hardware info, falling back to sysfs if not present
-                device_path = device_data.get('path', '')
                 model = await resolve_drive_model(hardware, device_path)
 
                 if not model:
