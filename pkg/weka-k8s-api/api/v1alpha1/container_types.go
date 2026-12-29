@@ -310,7 +310,8 @@ type WekaContainerSpec struct {
 	// +kubebuilder:default=active
 	State ContainerState `json:"state,omitempty"`
 	// Draining deletes this container's pod and keeps it from being created again. On backends it follows the
-	// node's drain annotation; a value set by hand stays while the node has no such annotation.
+	// node's drain annotation; a value set by hand stays while the node has no such annotation. Ignored while
+	// the container is being deleted.
 	Draining        bool `json:"draining,omitempty"`
 	AllowHotUpgrade bool `json:"allowHotUpgrade,omitempty"`
 	// DriveCapacity specifies the capacity (in GiB) per virtual drive, indicates this container uses shared drives via SSD proxy.

@@ -6207,7 +6207,7 @@
           "name": "Draining",
           "jsonName": "draining",
           "type": "bool",
-          "description": "Draining deletes this container's pod and keeps it from being created again. On backends it follows the\nnode's drain annotation; a value set by hand stays while the node has no such annotation.",
+          "description": "Draining deletes this container's pod and keeps it from being created again. On backends it follows the\nnode's drain annotation; a value set by hand stays while the node has no such annotation. Ignored while\nthe container is being deleted.",
           "optional": true
         },
         {

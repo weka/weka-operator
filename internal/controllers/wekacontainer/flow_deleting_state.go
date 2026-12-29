@@ -66,7 +66,6 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		&lifecycle.SimpleStep{
 			Run: r.refreshPod,
 		},
-		r.syncDrainingStep(),
 		r.reportSlowDeletionStep(),
 		&lifecycle.SimpleStep{
 			Run: r.GetWekaClient,
@@ -128,7 +127,6 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			Run:  r.ensurePod,
 			Predicates: lifecycle.Predicates{
 				r.PodNotSet,
-				lifecycle.IsNotFunc(r.isDraining),
 				r.NodeIsSet,
 				r.ShouldDeactivate,
 				lifecycle.IsNotTrueCondition(condition.CondContainerDeactivated, &r.container.Status.Conditions),
@@ -217,18 +215,6 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		//  },
 		//  ,
 		// },
-		&lifecycle.SimpleStep{
-			Name: "StopPodOnDrain",
-			Run:  r.stopAndEnsureNoPod,
-			Predicates: lifecycle.Predicates{
-				r.isDraining,
-				r.ShouldDeactivate,
-				r.PodIsSet,
-				lifecycle.IsNotTrueCondition(condition.CondContainerDeactivated, &r.container.Status.Conditions),
-				lifecycle.IsNotFunc(r.container.IsProtocolContainer), // stopped by DeactivateWekaContainer
-			},
-			ContinueOnError: true, // deactivation can take hours, neither waits for the other
-		},
 		&lifecycle.SimpleStep{
 			State: &lifecycle.State{
 				Name:   condition.CondContainerDeactivated,

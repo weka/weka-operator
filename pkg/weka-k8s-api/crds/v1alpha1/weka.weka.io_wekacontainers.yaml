@@ -1058,7 +1058,8 @@ spec:
               draining:
                 description: |-
                   Draining deletes this container's pod and keeps it from being created again. On backends it follows the
-                  node's drain annotation; a value set by hand stays while the node has no such annotation.
+                  node's drain annotation; a value set by hand stays while the node has no such annotation. Ignored while
+                  the container is being deleted.
                 type: boolean
               driveCapacity:
                 description: |-
