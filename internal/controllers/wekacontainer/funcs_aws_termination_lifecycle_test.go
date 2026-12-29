@@ -241,6 +241,20 @@ var _ = Describe("reconcileAwsTerminationLifecycle", func() {
 		Expect(fakeAsg.completeResult).To(Equal("CONTINUE"))
 	})
 
+	It("acts on a drained container that has no pod, on a node that is not cordoned", func() {
+		node.Spec.Unschedulable = false
+		pod = nil
+		container.Spec.Draining = true
+
+		Expect(newReconciler().reconcileAwsTerminationLifecycle(context.Background())).To(Succeed())
+		Expect(fakeAsg.heartbeatCalls).To(Equal(1), "held while another backend pod runs")
+		Expect(fakeAsg.completeCalls).To(Equal(0))
+
+		backendPods = nil
+		Expect(newReconciler().reconcileAwsTerminationLifecycle(context.Background())).To(Succeed())
+		Expect(fakeAsg.completeCalls).To(Equal(1), "released once no backend pod is left")
+	})
+
 	It("keeps holding (no release) when listing backend pods on the node fails", func() {
 		kubeErr = errors.New("api down")
 		r := newReconciler()

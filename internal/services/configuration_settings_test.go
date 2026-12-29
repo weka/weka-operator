@@ -498,3 +498,28 @@ func TestSettingsFromPayloadContainerHealth(t *testing.T) {
 		t.Errorf("override not applied: %v", got)
 	}
 }
+
+func TestSettingsFromPayload_Backends(t *testing.T) {
+	on, custom, empty := true, "example.com/drain", ""
+	for _, tc := range []struct {
+		name       string
+		spec       *weka.SchedulingSpec
+		tolerate   bool
+		annotation string
+	}{
+		{name: "default", annotation: "weka.io/drain-backends"},
+		{name: "unset fields", spec: &weka.SchedulingSpec{}, annotation: "weka.io/drain-backends"},
+		{name: "custom", spec: &weka.SchedulingSpec{BackendsTolerateCordon: &on, BackendsDrainAnnotation: &custom}, tolerate: true, annotation: custom},
+		{name: "empty disables", spec: &weka.SchedulingSpec{BackendsDrainAnnotation: &empty}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SettingsFromPayload(&weka.ConfigurationPayload{Scheduling: tc.spec}).Scheduling
+			if got.BackendsTolerateCordon != tc.tolerate || got.BackendsDrainAnnotation != tc.annotation {
+				t.Errorf("scheduling = %+v, want tolerate=%v annotation=%q", got, tc.tolerate, tc.annotation)
+			}
+			if got.CordonTolerant() {
+				t.Error("CordonTolerant is about clients and must not follow backendsTolerateCordon")
+			}
+		})
+	}
+}

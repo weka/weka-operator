@@ -18,6 +18,7 @@ import (
 	"github.com/weka/weka-operator/internal/capacityplanner"
 	"github.com/weka/weka-operator/internal/consts"
 	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 )
 
 const tib = 1024 // GiB per TiB
@@ -1447,5 +1448,22 @@ func TestNodeInventory_PerDiskFreeSpace(t *testing.T) {
 				t.Fatalf("TlcGiB %d disks %v known %v, want %d %v %v", got.TlcGiB, got.TlcDisksGiB, got.DisksKnown, tc.tlcGiB, tc.disks, tc.known)
 			}
 		})
+	}
+}
+
+// A node asking to drain backends is inventoried but takes no new containers.
+func TestNodeInventoryDrainingNodeIneligible(t *testing.T) {
+	n1, n2 := computeOnlyNode("n1", nil), computeOnlyNode("n2", nil)
+	n1.Annotations = map[string]string{consts.AnnotationDrainBackends: "true"}
+	collector := NewCollector(newInventoryTestClient(t, n1, n2))
+	collector.Scheduling = services.SchedulingSettings{BackendsDrainAnnotation: consts.AnnotationDrainBackends}
+
+	_, inv, _, err := collector.NodeInventory(context.Background(), &weka.WekaCluster{ObjectMeta: metav1.ObjectMeta{Name: "me"}}, nil, testCons())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := invByName(inv)
+	if got["n1"].IneligibleReason != "draining backends" || got["n2"].IneligibleReason != "" {
+		t.Errorf("ineligible reasons = %q, %q", got["n1"].IneligibleReason, got["n2"].IneligibleReason)
 	}
 }

@@ -53,7 +53,11 @@ func (r *containerReconcilerLoop) handlePodTermination(ctx context.Context) erro
 	// TODO: do we actually use instructions on non-weka containers in weka_runtime? Consider when breaking out into steps
 	// Consider also generating a python mapping along with version script so we can use stuff like IsWekaContainer on python side
 	if r.container.IsWekaContainer() && !r.container.IsDriversBuilder() {
-		if err := r.updateContainerStatusIfNotEquals(ctx, weka.PodTerminating); err != nil {
+		status := weka.PodTerminating
+		if r.container.Spec.Draining {
+			status = weka.Draining
+		}
+		if err := r.updateContainerStatusIfNotEquals(ctx, status); err != nil {
 			return err
 		}
 	}
@@ -106,15 +110,15 @@ func (r *containerReconcilerLoop) handlePodTermination(ctx context.Context) erro
 
 	if container.HasFrontend() {
 		// node drain or cordon detected
-		if node.Spec.Unschedulable {
-			logger.Info("Node is unschedulable, checking active mounts")
+		if node.Spec.Unschedulable || container.Spec.Draining {
+			logger.Info("Node is unschedulable or the container is draining, checking active mounts")
 
 			ok, err := r.noActiveMountsRestriction(ctx)
 			if err != nil {
 				return err
 			}
 			if !ok {
-				return errors.New("Node is unschedulable and has active mounts")
+				return errors.New("Node is unschedulable or the container is draining, and it has active mounts")
 			}
 		}
 

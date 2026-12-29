@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/weka/weka-operator/internal/consts"
+	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services/discovery"
 	"github.com/weka/weka-operator/internal/services/ssdproxy"
 )
@@ -248,28 +249,34 @@ func (r *containerReconcilerLoop) RemoveVirtualDrives(ctx context.Context) error
 		return nil
 	}
 
-	// The proxy is kept off a cordoned node, so once its pod is gone (or was never placed) there nothing removes
-	// the VIDs until the node is uncordoned. Whether to wait or leave them behind is the user's call: say how to
-	// choose. While a placed pod exists, even a terminating one, removal is tried as usual. A proxy re-created
-	// on the cordoned node is not found at all: the lookup goes by status.nodeAffinity, set once a pod is placed.
 	ssdproxyContainer, err := r.findSSDProxyOnNode(ctx)
 	var notFound *discovery.SsdProxyNotFoundError
-	if errors.As(err, &notFound) && NodeIsUnschedulable(r.node) {
-		return r.virtualDrivesRemovalBlocked(getProxyContainerName(nodeAffinity), nodeAffinity)
+	neverPlaced := errors.As(err, &notFound)
+	if neverPlaced {
+		// that lookup goes by status.nodeAffinity, which a proxy has only once its pod is placed
+		ssdproxyContainer, err = r.getProxyByName(ctx, nodeAffinity)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to find SSDProxy container for virtual drive removal: %w", err)
 	}
 
-	if NodeIsUnschedulable(r.node) {
-		pod := &v1.Pod{}
-		podErr := r.Get(ctx, client.ObjectKeyFromObject(ssdproxyContainer), pod)
-		if podErr != nil && !apierrors.IsNotFound(podErr) {
-			return fmt.Errorf("failed to get ssdproxy pod: %w", podErr)
+	// A draining proxy, or one on a cordoned node it does not tolerate, does not get its pod back. Without the pod
+	// nothing removes the VIDs until that ends. Whether to wait or leave them behind is the user's call: say how to
+	// choose. While a placed pod exists, even a terminating one, removal is tried as usual.
+	draining := ssdproxyContainer != nil && ssdproxyContainer.Spec.Draining
+	if draining || (NodeIsUnschedulable(r.node) && !resources.ToleratesCordon(container, r.scheduling)) {
+		hasPod := false
+		if !neverPlaced {
+			if hasPod, err = r.proxyHasPlacedPod(ctx, ssdproxyContainer); err != nil {
+				return err
+			}
 		}
-		if podErr != nil || pod.Spec.NodeName == "" {
-			return r.virtualDrivesRemovalBlocked(ssdproxyContainer.Name, nodeAffinity)
+		if !hasPod {
+			return r.virtualDrivesRemovalBlocked(nodeAffinity, draining)
 		}
+	}
+	if neverPlaced {
+		return fmt.Errorf("failed to find SSDProxy container for virtual drive removal: %w", notFound)
 	}
 
 	// Get node agent pod
@@ -561,11 +568,27 @@ func (r *containerReconcilerLoop) getAddedVirtualDrives(ctx context.Context, ssd
 	return addedVirtualDrives, nil
 }
 
-// virtualDrivesRemovalBlocked waits for the user to choose between uncordoning the node and skipping the removal.
-func (r *containerReconcilerLoop) virtualDrivesRemovalBlocked(proxyName string, nodeName weka.NodeName) error {
-	msg := fmt.Sprintf("cannot remove virtual drives: ssdproxy %s has no running pod and node %s is cordoned; "+
-		"uncordon the node, or set spec.overrides.skipVirtualDrivesRemoval on this container to leave them "+
-		"(reclaim leftovers with clean-stale-virtual-drives)", proxyName, nodeName)
+func (r *containerReconcilerLoop) proxyHasPlacedPod(ctx context.Context, proxy *weka.WekaContainer) (bool, error) {
+	pod := &v1.Pod{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(proxy), pod)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to get ssdproxy pod: %w", err)
+	}
+	return pod.Spec.NodeName != "", nil
+}
+
+// virtualDrivesRemovalBlocked waits for the user to choose between letting the proxy back and skipping the removal.
+func (r *containerReconcilerLoop) virtualDrivesRemovalBlocked(nodeName weka.NodeName, draining bool) error {
+	state, remedy := "its node is cordoned", "uncordon the node"
+	if draining {
+		state, remedy = "it is draining", "end the drain"
+	}
+	msg := fmt.Sprintf("cannot remove virtual drives: ssdproxy %s has no running pod and %s; "+
+		"%s, or set spec.overrides.skipVirtualDrivesRemoval on this container to leave them "+
+		"(reclaim leftovers with clean-stale-virtual-drives)", getProxyContainerName(nodeName), state, remedy)
 	_ = r.RecordEventThrottled(v1.EventTypeWarning, "VirtualDrivesRemovalBlocked", consts.ActionDrainContainer, msg, time.Minute) //nolint:errcheck // event recording is best-effort
 	return lifecycle.NewWaitErrorWithDuration(errors.New(msg), 30*time.Second)
 }

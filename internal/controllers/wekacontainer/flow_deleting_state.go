@@ -66,6 +66,7 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		&lifecycle.SimpleStep{
 			Run: r.refreshPod,
 		},
+		r.syncDrainingStep(),
 		r.reportSlowDeletionStep(),
 		&lifecycle.SimpleStep{
 			Run: r.GetWekaClient,
@@ -103,10 +104,11 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		// A backend pod that has already exited (terminal phase) AND is already being force-removed
 		// (deletionTimestamp set) no longer needs the do-not-force-delete finalizer — its weka process is
 		// gone, so there is nothing left to drain, yet the finalizer wedges it in Terminating behind
-		// DeactivateWekaContainer (which never completes once the node/process is gone). Strip it and reap
-		// the pod up front, before the deactivate/resign steps, so it is not blocked by them. The
-		// deletionTimestamp gate is deliberate: a pod that merely exited Succeeded/Failed mid-teardown
-		// (no deletionTimestamp) is left to the normal flow, so we do not reap-then-recreate a healthy pod.
+		// DeactivateWekaContainer (which can hang when the process or node was lost abruptly and the cluster is
+		// left with failures). Strip it and reap the pod up front, before the deactivate/resign steps, so it is
+		// not blocked by them. The deletionTimestamp gate is deliberate: a pod that merely exited
+		// Succeeded/Failed mid-teardown (no deletionTimestamp) is left to the normal flow, so we do not
+		// reap-then-recreate a healthy pod.
 		&lifecycle.SimpleStep{
 			Name: "ReleaseTerminalPodOnDeletion",
 			Run:  r.releaseTerminalPodOnDeletion,
@@ -126,6 +128,7 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 			Run:  r.ensurePod,
 			Predicates: lifecycle.Predicates{
 				r.PodNotSet,
+				lifecycle.IsNotFunc(r.isDraining),
 				r.NodeIsSet,
 				r.ShouldDeactivate,
 				lifecycle.IsNotTrueCondition(condition.CondContainerDeactivated, &r.container.Status.Conditions),
@@ -214,6 +217,18 @@ func DeletingStateFlow(r *containerReconcilerLoop) []lifecycle.Step {
 		//  },
 		//  ,
 		// },
+		&lifecycle.SimpleStep{
+			Name: "StopPodOnDrain",
+			Run:  r.stopAndEnsureNoPod,
+			Predicates: lifecycle.Predicates{
+				r.isDraining,
+				r.ShouldDeactivate,
+				r.PodIsSet,
+				lifecycle.IsNotTrueCondition(condition.CondContainerDeactivated, &r.container.Status.Conditions),
+				lifecycle.IsNotFunc(r.container.IsProtocolContainer), // stopped by DeactivateWekaContainer
+			},
+			ContinueOnError: true, // deactivation can take hours, neither waits for the other
+		},
 		&lifecycle.SimpleStep{
 			State: &lifecycle.State{
 				Name:   condition.CondContainerDeactivated,

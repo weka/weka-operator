@@ -18,6 +18,7 @@ import (
 	"github.com/weka/weka-operator/internal/capacityplanner/inventory"
 	"github.com/weka/weka-operator/internal/controllers/allocator"
 	"github.com/weka/weka-operator/internal/pkg/domain"
+	"github.com/weka/weka-operator/internal/services"
 	"github.com/weka/weka-operator/internal/services/discovery"
 	"github.com/weka/weka-operator/pkg/util"
 )
@@ -245,7 +246,12 @@ func (cmd *planCommand) planClusterCapacity(ctx context.Context, c client.Client
 		plan           capacityplanner.CapacityPlan
 		unknownProxies []string
 	)
+	settings, err := services.LoadConfigurationSettings(ctx, c, cmd.operatorNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("reading the operator configuration in %q: %w", cmd.operatorNamespace, err)
+	}
 	col := inventory.NewCollector(c)
+	col.Scheduling = settings.Scheduling
 	deferred := inventory.UnscheduledDeferral(own)
 	planned := deferred == ""
 	if !planned {

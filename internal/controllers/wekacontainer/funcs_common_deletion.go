@@ -453,9 +453,9 @@ func (r *containerReconcilerLoop) deletePod(ctx context.Context, pod *v1.Pod) er
 // can drain gracefully. Once the pod is terminal that protection is moot — the weka process has already
 // exited, there is no active drive I/O, and Kubernetes will not resurrect a terminal pod in place. Holding
 // the finalizer at that point only wedges the pod in Terminating behind the rest of the deleting flow,
-// which can never complete when the node/process is gone (DeactivateWekaContainer waits forever on a
-// container the cluster reports as DEACTIVATING). Reaping the terminal pod up front lets it disappear
-// immediately regardless of whether deactivation can progress.
+// which can hang when the process or node was lost abruptly and the cluster is left with failures
+// (DeactivateWekaContainer waits on a container the cluster reports as DEACTIVATING). Reaping the terminal
+// pod up front lets it disappear immediately regardless of whether deactivation can progress.
 func (r *containerReconcilerLoop) releaseTerminalPodOnDeletion(ctx context.Context) error {
 	logger := instrumentation.CurrentSpanLogger(ctx)
 

@@ -195,7 +195,7 @@ func TestClusterTolerationsNeverCoverCordon(t *testing.T) {
 
 	for _, tc := range clusters {
 		t.Run(tc.name, func(t *testing.T) {
-			tolerations := GetWekaPodTolerationsForCluster(tc.cluster)
+			tolerations := GetWekaPodTolerationsForCluster(tc.cluster, services.SchedulingSettings{TolerateCordon: true, ClientsTolerateAll: true})
 			for _, tol := range tolerations {
 				if tol.Key == CordonTaintKey {
 					t.Errorf("cluster tolerations must not carry the cordon key, found %+v", tol)
@@ -363,4 +363,50 @@ func TestNodePlacementRequirementsOnEveryTerm(t *testing.T) {
 		}
 	}
 
+}
+
+// backendsTolerateCordon covers backends and the helpers they need, adds only the cordon toleration and
+// leaves clients alone.
+func TestBackendsTolerateCordon(t *testing.T) {
+	scheduling := services.SchedulingSettings{BackendsTolerateCordon: true}
+	specs := map[string]weka.WekaContainerSpec{}
+	for _, instruction := range []weka.InstructionType{
+		weka.InstructionTypeSignDrives, weka.InstructionTypeDiscoverDrives, weka.InstructionTypeKernelize,
+	} {
+		specs[string(instruction)] = weka.WekaContainerSpec{
+			Mode: weka.WekaContainerModeAdhocOp, Instructions: &weka.Instructions{Type: instruction},
+		}
+	}
+	for _, mode := range []string{
+		weka.WekaContainerModeDrive, weka.WekaContainerModeCompute, weka.WekaContainerModeS3,
+		weka.WekaContainerModeNfs, weka.WekaContainerModeSmbw, weka.WekaContainerModeDataServices,
+		weka.WekaContainerModeEnvoy, weka.WekaContainerModeForwarder, weka.WekaContainerModeSSDProxy,
+		weka.WekaContainerModeTelemetry, weka.WekaContainerModeDriversLoader, weka.WekaContainerModeDriversDist,
+		weka.WekaContainerModeDriversBuilder, weka.WekaContainerModeDiscovery, weka.WekaContainerModeAdhocOpWC,
+		weka.WekaContainerModeClient,
+	} {
+		specs[mode] = weka.WekaContainerSpec{Mode: mode}
+	}
+
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			container := &weka.WekaContainer{Spec: spec}
+			want := spec.Mode != weka.WekaContainerModeClient
+			if got := ToleratesCordon(container, scheduling); got != want {
+				t.Errorf("ToleratesCordon = %v, want %v", got, want)
+			}
+			expected := GetWekaPodTolerations(container, services.SchedulingSettings{})
+			// discovery tolerates the cordon without any setting
+			if want && spec.Mode != weka.WekaContainerModeDiscovery {
+				expected = append(expected, GetUnschedulableToleration())
+			}
+			if got := GetWekaPodTolerations(container, scheduling); !slices.Equal(got, expected) {
+				t.Errorf("tolerations = %+v, want %+v", got, expected)
+			}
+		})
+	}
+
+	if !tolerationsCoverCordon(GetWekaPodTolerationsForCluster(&weka.WekaCluster{}, scheduling)) {
+		t.Error("GetWekaPodTolerationsForCluster must cover a cordon")
+	}
 }

@@ -97,6 +97,10 @@
     </file>
 
     <!-- Operator Operations -->
+    <file relpath="operator/operations/drain-backends.md">
+        <tags>drain, drain-backends annotation, spec.draining, Draining, Drained, backendsTolerateCordon, backendsDrainAnnotation, cordon, kubectl drain, node maintenance, ssdproxy</tags>
+        <summary>Draining backends from one node with a node annotation: usage, special cases, annotation values, use with kubectl drain.</summary>
+    </file>
     <file relpath="operator/operations/admission-control.md">
         <tags>admission control, validating webhook, ValidatingWebhookConfiguration, admissionPolicies, mode, strict, relaxed, skip-admission, enableAdmissionControl, policy override, kubectl warning</tags>
         <summary>Operator admission control: configuration knobs, customer-visible warning/error UX, escape hatches, and behavior during rolling restarts. References values.yaml for the per-policy table.</summary>

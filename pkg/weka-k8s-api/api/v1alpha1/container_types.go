@@ -149,7 +149,10 @@ const (
 	Unhealthy      ContainerStatus = "Unhealthy"
 	Error          ContainerStatus = "Error"
 	DrivesAdding   ContainerStatus = "DrivesAdding"
-	Draining       ContainerStatus = "Draining" // for client containers that are waiting for deletion due to active mounts
+	// Draining is a container being safely stopped: a client waiting for active mounts, or a backend being
+	// drained off its node.
+	Draining ContainerStatus = "Draining"
+	Drained  ContainerStatus = "Drained" // spec.draining and the pod is gone
 	// for drivers-build and adhoc-op-with-container (sign-dives) container
 	Completed            ContainerStatus = "Completed"
 	Building             ContainerStatus = "Building"
@@ -305,8 +308,11 @@ type WekaContainerSpec struct {
 	UpgradePolicyType UpgradePolicyType `json:"upgradePolicyType,omitempty"`
 	// +kubebuilder:validation:Enum=active;paused;destroying;deleting
 	// +kubebuilder:default=active
-	State           ContainerState `json:"state,omitempty"`
-	AllowHotUpgrade bool           `json:"allowHotUpgrade,omitempty"`
+	State ContainerState `json:"state,omitempty"`
+	// Draining deletes this container's pod and keeps it from being created again. On backends it follows the
+	// node's drain annotation; a value set by hand stays while the node has no such annotation.
+	Draining        bool `json:"draining,omitempty"`
+	AllowHotUpgrade bool `json:"allowHotUpgrade,omitempty"`
 	// DriveCapacity specifies the capacity (in GiB) per virtual drive, indicates this container uses shared drives via SSD proxy.
 	// When enabled, the container will:
 	// - Use virtual UUIDs instead of device paths for drives

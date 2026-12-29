@@ -278,6 +278,7 @@ func IsContainerOperational(container *weka.WekaContainer) bool {
 		weka.Destroying,
 		weka.Deleting,
 		weka.Paused,
+		weka.Drained,
 	}
 	return !slices.Contains(notSuitableStatuses, container.Status.Status)
 }
@@ -320,6 +321,7 @@ func SelectOperationalContainers(containers []*weka.WekaContainer, numContainers
 		notSuitableStatuses := []weka.ContainerStatus{
 			weka.PodNotRunning,
 			weka.Stopped,
+			weka.Drained,
 		}
 		for _, container := range containers {
 			if !slices.Contains(notSuitableStatuses, container.Status.Status) {

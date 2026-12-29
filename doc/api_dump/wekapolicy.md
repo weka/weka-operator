@@ -285,8 +285,10 @@
 
 | JSON Field | Type | Description |
 |------------|------|-------------|
-| tolerateCordon | *bool | Deprecated: use clientsTolerateAll. TolerateCordon makes client containers, the node-local pods<br>they depend on (drivers-loader, drivers-dist, discovery, adhoc-op) and drivers-builder tolerate the<br>node.kubernetes.io/unschedulable:NoSchedule taint, so they keep running and keep being created<br>on a cordoned node. Backends never tolerate it. False by default. |
-| clientsTolerateAll | *bool | ClientsTolerateAll makes clients and every pod of their lifecycle (drivers-loader, drivers-dist,<br>drivers-builder, discovery, and adhoc ops other than drive signing/discovery and kernelize) tolerate<br>every taint (operator: Exists) and keep running and being created on cordoned nodes, like a<br>DaemonSet that tolerates everything. Includes what tolerateCordon does. Backends are never affected.<br>False by default. |
+| tolerateCordon | *bool | Deprecated: use clientsTolerateAll. TolerateCordon makes client containers, the node-local pods<br>they depend on (drivers-loader, drivers-dist, discovery, adhoc-op) and drivers-builder tolerate the<br>node.kubernetes.io/unschedulable:NoSchedule taint, so they keep running and keep being created<br>on a cordoned node. It does not apply to backends, see backendsTolerateCordon. False by default. |
+| clientsTolerateAll | *bool | ClientsTolerateAll makes clients and every pod of their lifecycle (drivers-loader, drivers-dist,<br>drivers-builder, discovery, and adhoc ops other than drive signing/discovery and kernelize) tolerate<br>every taint (operator: Exists) and keep running and being created on cordoned nodes, like a<br>DaemonSet that tolerates everything. Includes what tolerateCordon does. It does not apply to backends.<br>False by default. |
+| backendsTolerateCordon | *bool | BackendsTolerateCordon makes every WekaContainer pod except client tolerate the<br>node.kubernetes.io/unschedulable:NoSchedule taint, on every node its node selector matches. No other<br>taint is affected. kubectl drain then no longer keeps backends off a node, since their pods are<br>recreated on it: use the annotation named by backendsDrainAnnotation instead. False by default. |
+| backendsDrainAnnotation | *string | BackendsDrainAnnotation is the name of the node annotation that drains backends from a node: "true"<br>deletes their pods and keeps them from being created again, "false" or removing it ends the drain.<br>Default is weka.io/drain-backends. An empty string disables the feature. |
 
 ---
 

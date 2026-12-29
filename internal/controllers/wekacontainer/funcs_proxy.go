@@ -323,3 +323,20 @@ func (r *containerReconcilerLoop) findSSDProxyOnNode(ctx context.Context) (*weka
 
 	return discovery.GetSsdProxyOnNode(ctx, r.Client, nodeName)
 }
+
+// getProxyByName returns the node's ssdproxy container, or nil if there is none.
+func (r *containerReconcilerLoop) getProxyByName(ctx context.Context, nodeName weka.NodeName) (*weka.WekaContainer, error) {
+	namespace, err := util.GetPodNamespace()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get operator namespace: %w", err)
+	}
+	proxy := &weka.WekaContainer{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: getProxyContainerName(nodeName)}, proxy)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ssdproxy container: %w", err)
+	}
+	return proxy, nil
+}

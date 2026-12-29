@@ -9,6 +9,8 @@ cordoned or NotReady nodes.
 | I want… | Set |
 |---|---|
 | Clients (and their drivers, discovery, client adhoc ops) to run on every node they select, whatever the taints | configuration `WekaPolicy`: `scheduling.clientsTolerateAll: true` |
+| Backends to be created and to run on cordoned nodes | configuration `WekaPolicy`: `scheduling.backendsTolerateCordon: true` |
+| Backends off one node | node annotation `weka.io/drain-backends=true`, see [drain backends](../operations/drain-backends.md) |
 | Backends to run on nodes with my taint `example.com/gpu` | `WekaCluster.spec.tolerations: ["example.com/gpu"]` |
 | Clients to run on nodes with my taint | `WekaClient.spec.tolerations: ["<key>"]`, or `clientsTolerateAll` |
 | Drivers builder/dist to run on tainted nodes | `tolerations` of the `enable-local-drivers-distribution` `WekaPolicy` |
@@ -43,7 +45,7 @@ Every WekaContainer pod is built from layers, in this order:
 ```
 1. base set               every WekaContainer pod
 2. NoSchedule expansion   client and aux modes
-3. cordon toleration      client modes, if the policy allows it
+3. cordon toleration      if the policy allows it
 4. operator: Exists       client modes, with clientsTolerateAll
 5. your tolerations       from the WekaCluster / WekaClient / WekaPolicy
 ```
@@ -69,17 +71,22 @@ only, so a running pod survives a node outage but no new pod is placed on a NotR
 
 Not added to backends, `drivers-builder` or `drivers-dist`.
 
-**3. Cordon toleration** `node.kubernetes.io/unschedulable:NoSchedule`, added when the configuration
+**3. Cordon toleration** `node.kubernetes.io/unschedulable:NoSchedule`. It is added when the configuration
 policy sets `clientsTolerateAll` or the deprecated `tolerateCordon`, for `client`, `drivers-loader`,
 `drivers-dist`, `drivers-builder`, `discovery`, `adhoc-op` and `adhoc-op-with-container`. Cordon is
 special: a cordon toleration you write yourself is removed, and the keyless entries of layer 2 do not count
-as one for the operator's own placement decisions. Backends are never placed on a cordoned node. The adhoc
+as one for the operator's own placement decisions. Backends are placed on a cordoned node only with
+`backendsTolerateCordon` (below). The adhoc
 ops that run on backends (sign drives, discover drives, ssdproxy kernelize) get it only from the deprecated
 `tolerateCordon`, not from `clientsTolerateAll`. Force-resign drives always gets it, with no policy setting:
 it is teardown, and a cordoned node must not block deleting a drive container or a cluster. `discovery`
 also always gets it: it is a short inspection, and without it anything needing node info on a node that
 rebooted while cordoned (force-resign and other teardown steps included) would wait for it forever. On Google
 COS it may also set up hugepages and reboot a node that has none; a node that ran WEKA pods already has them.
+
+`scheduling.backendsTolerateCordon` adds the same toleration, and nothing else, to every WekaContainer pod except
+`client`, on every node its node selector matches. Since backend pods are then recreated on a cordoned node,
+`kubectl drain` no longer keeps them off: see [drain backends](../operations/drain-backends.md).
 
 **4. `operator: Exists`**, added with `clientsTolerateAll` to the same modes as layer 3, except the
 adhoc ops that run on backends (sign drives, force-resign drives, discover drives, ssdproxy kernelize).
@@ -95,20 +102,23 @@ containers themselves are untouched.
 ## Tolerations per pod
 
 ```
-                              base  NoSchedule  cordon*  Exists*  your tolerations from
-drive, compute, s3, nfs,…      ✔        –         –        –      WekaCluster
-ssdproxy                       ✔        –         –        –      WekaCluster
-client                         ✔        ✔         ✔        ✔      WekaClient
-drivers-loader                 ✔        ✔         ✔        ✔      the container it loads for
-discovery                      ✔        ✔       always     ✔      the container that needed it
-drivers-builder, drivers-dist  ✔        –         ✔        ✔      drivers WekaPolicy
-adhoc: umount                  ✔        ✔         ✔        ✔      + always operator: Exists
-adhoc: ensure-nics, feat-flags ✔        ✔         ✔        ✔      WekaPolicy / cluster / container
+                              base  NoSchedule  cordon  Exists*  your tolerations from
+drive, compute, s3, nfs,…      ✔        –         B       –      WekaCluster
+ssdproxy                       ✔        –         B       –      WekaCluster
+client                         ✔        ✔         C       ✔      WekaClient
+drivers-loader                 ✔        ✔        C,B      ✔      the container it loads for
+discovery                      ✔        ✔       always    ✔      the container that needed it
+drivers-builder, drivers-dist  ✔        –        C,B      ✔      drivers WekaPolicy
+adhoc: umount                  ✔        ✔        C,B      ✔      + always operator: Exists
+adhoc: ensure-nics, feat-flags ✔        ✔        C,B      ✔      WekaPolicy / cluster / container
 adhoc: sign/discover
-       drives, kernelize       ✔        ✔         ✔        –      WekaPolicy / WekaCluster
-adhoc: force-resign drives     ✔        ✔        always    –      WekaPolicy / WekaCluster
+       drives, kernelize       ✔        ✔        T,B      –      WekaPolicy / WekaCluster
+adhoc: force-resign drives     ✔        ✔       always    –      WekaPolicy / WekaCluster
 
-* only with clientsTolerateAll (cordon also with tolerateCordon)
+*  only with clientsTolerateAll
+C  with clientsTolerateAll or tolerateCordon
+T  with tolerateCordon
+B  with backendsTolerateCordon
 ```
 
 Pods that are not WekaContainers:
@@ -121,7 +131,7 @@ Pods that are not WekaContainers:
 | CSI node DaemonSet | `operator: Exists` + `WekaClient.spec.csiConfig.advanced.nodeTolerations` |
 | CSI controller | WekaClient `tolerations`/`rawTolerations` + `csiConfig.advanced.controllerTolerations` + `operator: Exists` with `clientsTolerateAll` + not-ready/unreachable NoExecute for 10 seconds |
 | Cleanup job (on container delete) | `operator: Exists` first, then the container's own tolerations, for every mode and whatever `clientsTolerateAll` says: it runs on the container's node and must finish there whatever is tainted |
-| Image pre-pull | WekaCluster or WekaClient tolerations; for clients also the cordon/`Exists` from the policy |
+| Image pre-pull | WekaCluster or WekaClient tolerations; for clients also the cordon/`Exists` from the policy, for clusters the cordon with `backendsTolerateCordon` |
 | Monitoring, management proxy | WekaCluster tolerations |
 
 ## Settings reference
@@ -137,6 +147,8 @@ Pods that are not WekaContainers:
 | `WekaManualOperation.spec.tolerations` | the operation's pods |
 | configuration `WekaPolicy` `scheduling.clientsTolerateAll` | layers 3 and 4 above; WekaClients create clients on every selected node |
 | configuration `WekaPolicy` `scheduling.tolerateCordon` | **deprecated**, layer 3 only |
+| configuration `WekaPolicy` `scheduling.backendsTolerateCordon` | layer 3 for every WekaContainer pod except `client` |
+| configuration `WekaPolicy` `scheduling.backendsDrainAnnotation` | name of the [drain annotation](../operations/drain-backends.md); not a toleration |
 | configuration `WekaPolicy` `nodeAgent.tolerations` | node-agent DaemonSet, replaces the default |
 
 **Helm values**

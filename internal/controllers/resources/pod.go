@@ -1064,9 +1064,9 @@ func getUnhealthyTolerations() []corev1.Toleration {
 // drivers-builder is here for a different reason: it is not node-local, it runs wherever its
 // kernel/architecture nodeSelector matches, so once every node carrying a kernel is cordoned there is
 // no host left to build that kernel's drivers on and every client on those nodes waits forever.
-// Backends are deliberately absent — they keep being held off a cordoned node.
+// Backends are deliberately absent — they have their own opt-in, scheduling.backendsTolerateCordon.
 // Opt-in through the configuration policy's scheduling.tolerateCordon; off, none of these tolerate it
-// (force-resign and discovery excepted, see ToleratesCordon).
+// (force-resign, discovery and backendsTolerateCordon excepted, see ToleratesCordon).
 var cordonTolerantModes = []string{
 	weka.WekaContainerModeClient,
 	weka.WekaContainerModeDriversLoader,
@@ -1075,6 +1075,11 @@ var cordonTolerantModes = []string{
 	weka.WekaContainerModeDiscovery,
 	weka.WekaContainerModeAdhocOp,
 	weka.WekaContainerModeAdhocOpWC,
+}
+
+// IsClusterBackend reports whether container is one a WekaCluster runs on, as opposed to a client or a helper.
+func IsClusterBackend(container *weka.WekaContainer) bool {
+	return container.IsAllocatable() || container.IsSSDProxyContainer()
 }
 
 // CordonTaintKey is the taint kubernetes puts on a node when it is cordoned. The effect is always
@@ -1126,7 +1131,10 @@ func WithoutCordonTolerations(tolerations []corev1.Toleration) []corev1.Tolerati
 // under which GetWekaPodTolerations adds the cordon toleration in the first place. Reading the pod's
 // tolerations back would let two things that are not an opt-in decide: the keyless NoSchedule expansion
 // client and aux modes carry, and the user's own tolerations copied onto the container — the latter
-// placing backends on cordoned nodes, which cordonTolerantModes exists to prevent.
+// placing backends on cordoned nodes without backendsTolerateCordon.
+//
+// backendsTolerateCordon covers the cluster backend modes and every helper in cordonTolerantModes, since a
+// backend cannot complete its lifecycle on a cordoned node without them.
 //
 // Two modes tolerate it regardless of the policy. Force-resign is teardown (a drive container's deletion,
 // or an explicit manual operation), and a cordoned node must not block deleting a cluster that lives on it.
@@ -1139,6 +1147,10 @@ func ToleratesCordon(container *weka.WekaContainer, scheduling services.Scheduli
 	}
 	if container.Spec.Mode == weka.WekaContainerModeAdhocOp && container.Spec.Instructions != nil &&
 		container.Spec.Instructions.Type == weka.InstructionTypeForceResignDrives {
+		return true
+	}
+	if scheduling.BackendsTolerateCordon && !container.IsClientContainer() &&
+		(IsClusterBackend(container) || slices.Contains(cordonTolerantModes, container.Spec.Mode)) {
 		return true
 	}
 	return (scheduling.TolerateCordon || (scheduling.ClientsTolerateAll && !isBackendAdhocOp(container))) &&
@@ -1277,12 +1289,21 @@ func WekaPodBaseTolerations() []corev1.Toleration { return wekaBaseTolerations()
 // the cluster's tolerations/rawTolerations, the same inputs NewWekaContainerForWekaCluster
 // (internal/controllers/factory/container_factory.go) copies onto a new container's Spec.Tolerations.
 //
-// Drive and compute are absent from cordonTolerantModes, so the result must never cover a cordon — hence
-// the filter, which matches what GetWekaPodTolerations does to the same user input.
-func GetWekaPodTolerationsForCluster(cluster *weka.WekaCluster) []corev1.Toleration {
-	return WithoutCordonTolerations(
-		k8sapiutil.ExpandTolerations(wekaBaseTolerations(), cluster.Spec.Tolerations, cluster.Spec.RawTolerations),
+// The result covers a cordon only with backendsTolerateCordon, never through the cluster's own tolerations,
+// which matches what GetWekaPodTolerations does to the same user input.
+func GetWekaPodTolerationsForCluster(cluster *weka.WekaCluster, scheduling services.SchedulingSettings) []corev1.Toleration {
+	return BackendTolerations(wekaBaseTolerations(), cluster, scheduling)
+}
+
+// BackendTolerations adds to base the tolerations a cluster's backends get from its spec and the policy.
+func BackendTolerations(base []corev1.Toleration, cluster *weka.WekaCluster, scheduling services.SchedulingSettings) []corev1.Toleration {
+	tolerations := WithoutCordonTolerations(
+		k8sapiutil.ExpandTolerations(base, cluster.Spec.Tolerations, cluster.Spec.RawTolerations),
 	)
+	if scheduling.BackendsTolerateCordon {
+		tolerations = append(tolerations, GetUnschedulableToleration())
+	}
+	return tolerations
 }
 
 // getSsdUidForAdhocOp returns the ssdproxy container UUID for a sign-drives adhoc op with
@@ -1912,6 +1933,22 @@ func PinToNode(affinity *corev1.Affinity, nodeName string) {
 		Operator: corev1.NodeSelectorOpIn,
 		Values:   []string{nodeName},
 	}})
+}
+
+// ExcludeNodes keeps the pod off the named nodes. The API takes one value per matchFields requirement.
+func ExcludeNodes(affinity *corev1.Affinity, nodeNames []string) {
+	if len(nodeNames) == 0 {
+		return
+	}
+	fields := make([]corev1.NodeSelectorRequirement, 0, len(nodeNames))
+	for _, name := range nodeNames {
+		fields = append(fields, corev1.NodeSelectorRequirement{
+			Key:      "metadata.name",
+			Operator: corev1.NodeSelectorOpNotIn,
+			Values:   []string{name},
+		})
+	}
+	addToEveryTerm(affinity, nil, fields)
 }
 
 // isEmptyNodeSelectorTerm reports a term with no requirements, which Kubernetes treats as matching no node.

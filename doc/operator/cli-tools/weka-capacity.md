@@ -28,7 +28,7 @@ opt-in workload — and can also be built and run locally against a kubeconfig.
 **In-cluster: the capacity-planner toolbox pod.** Enable it via Helm with
 `--set deployCapacityPlanner=true`, which installs a `<prefix>-capacity-planner`
 Deployment (default prefix `weka-operator`, so `weka-operator-capacity-planner`) with its
-own read-only ServiceAccount (`get`/`list`/`watch` on nodes, WekaClusters/WekaContainers,
+own read-only ServiceAccount (`get`/`list`/`watch` on nodes, pods, WekaClusters/WekaContainers/WekaPolicies,
 and Deployments — no write access). Exec into it to run `weka-capacity`:
 
 ```bash

@@ -2,6 +2,7 @@ package resources
 
 import (
 	"slices"
+	"strings"
 
 	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 	v1 "k8s.io/api/core/v1"
@@ -55,6 +56,37 @@ func NodeIneligibleReason(node *v1.Node, tolerations []v1.Toleration) string {
 	return ""
 }
 
+// NodeDrainsBackends reports whether node's drain annotation asks for backends to leave it.
+func NodeDrainsBackends(node *v1.Node, scheduling services.SchedulingSettings) bool {
+	if node == nil || scheduling.BackendsDrainAnnotation == "" {
+		return false
+	}
+	drain, _ := ParseDrainAnnotation(node.Annotations[scheduling.BackendsDrainAnnotation])
+	return drain
+}
+
+// ParseDrainAnnotation reads the value of a node's drain annotation, in any letter case.
+func ParseDrainAnnotation(value string) (drain, valid bool) {
+	switch strings.ToLower(value) {
+	case "true", "1", "yes":
+		return true, true
+	case "false", "0", "no":
+		return false, true
+	}
+	return false, false
+}
+
+// BackendIneligibleReason is NodeIneligibleReason for a new backend, which also stays off a node that drains them.
+func BackendIneligibleReason(node *v1.Node, tolerations []v1.Toleration, scheduling services.SchedulingSettings) string {
+	if reason := NodeIneligibleReason(node, tolerations); reason != "" {
+		return reason
+	}
+	if NodeDrainsBackends(node, scheduling) {
+		return "draining backends"
+	}
+	return ""
+}
+
 // nodeIsCordoned reads Unschedulable as well as the taint: kubectl sets both, but a node carrying only
 // the flag must not read as a valid placement target.
 func nodeIsCordoned(node *v1.Node) bool {
@@ -63,13 +95,20 @@ func nodeIsCordoned(node *v1.Node) bool {
 }
 
 // SplitMatchingNodes keeps the nodes (already listed by the container's nodeSelector) that satisfy its
-// Spec.Affinity and splits them by NodeIneligibleReason under its pod tolerations.
+// Spec.Affinity and splits them by NodeIneligibleReason under its pod tolerations. A backend container
+// also treats a node that drains backends as ineligible.
 func SplitMatchingNodes(nodes []v1.Node, container *weka.WekaContainer, scheduling services.SchedulingSettings) (eligible []v1.Node, ineligible []string) {
 	tolerations := GetWekaPodTolerations(container, scheduling)
+	ineligibleReason := func(node *v1.Node) string {
+		if IsClusterBackend(container) {
+			return BackendIneligibleReason(node, tolerations, scheduling)
+		}
+		return NodeIneligibleReason(node, tolerations)
+	}
 	for i := range nodes {
 		switch {
 		case container.Spec.Affinity != nil && !kubernetes.NodeSatisfiesAffinity(&nodes[i], container.Spec.Affinity):
-		case NodeIneligibleReason(&nodes[i], tolerations) == "":
+		case ineligibleReason(&nodes[i]) == "":
 			eligible = append(eligible, nodes[i])
 		default:
 			ineligible = append(ineligible, nodes[i].Name)

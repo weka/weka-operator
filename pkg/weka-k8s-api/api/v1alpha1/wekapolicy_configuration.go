@@ -110,14 +110,23 @@ type SchedulingSpec struct {
 	// Deprecated: use clientsTolerateAll. TolerateCordon makes client containers, the node-local pods
 	// they depend on (drivers-loader, drivers-dist, discovery, adhoc-op) and drivers-builder tolerate the
 	// node.kubernetes.io/unschedulable:NoSchedule taint, so they keep running and keep being created
-	// on a cordoned node. Backends never tolerate it. False by default.
+	// on a cordoned node. It does not apply to backends, see backendsTolerateCordon. False by default.
 	TolerateCordon *bool `json:"tolerateCordon,omitempty"`
 	// ClientsTolerateAll makes clients and every pod of their lifecycle (drivers-loader, drivers-dist,
 	// drivers-builder, discovery, and adhoc ops other than drive signing/discovery and kernelize) tolerate
 	// every taint (operator: Exists) and keep running and being created on cordoned nodes, like a
-	// DaemonSet that tolerates everything. Includes what tolerateCordon does. Backends are never affected.
+	// DaemonSet that tolerates everything. Includes what tolerateCordon does. It does not apply to backends.
 	// False by default.
 	ClientsTolerateAll *bool `json:"clientsTolerateAll,omitempty"`
+	// BackendsTolerateCordon makes every WekaContainer pod except client tolerate the
+	// node.kubernetes.io/unschedulable:NoSchedule taint, on every node its node selector matches. No other
+	// taint is affected. kubectl drain then no longer keeps backends off a node, since their pods are
+	// recreated on it: use the annotation named by backendsDrainAnnotation instead. False by default.
+	BackendsTolerateCordon *bool `json:"backendsTolerateCordon,omitempty"`
+	// BackendsDrainAnnotation is the name of the node annotation that drains backends from a node: "true"
+	// deletes their pods and keeps them from being created again, "false" or removing it ends the drain.
+	// Default is weka.io/drain-backends. An empty string disables the feature.
+	BackendsDrainAnnotation *string `json:"backendsDrainAnnotation,omitempty"`
 }
 
 // NodeAgentSpec groups settings of the node-agent DaemonSet
