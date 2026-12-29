@@ -23,7 +23,7 @@ Special cases:
 - **New backends** are not placed on the node.
 - **With helm `evictContainerOnDeletion: true`** a drain removes drive, compute and data-services containers for good, as
   any deletion of their pods does.
-- **A container being deleted** stays drained when the drain ends.
+- **A container being deleted** ignores the drain: it keeps its pod, or gets it back, until it is deactivated.
 - **A cluster image upgrade** waits for drained containers.
 
 ## The annotation

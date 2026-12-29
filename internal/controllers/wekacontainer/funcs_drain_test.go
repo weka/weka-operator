@@ -44,11 +44,11 @@ func drainContainer(name, mode string, mutate ...func(*weka.WekaContainer)) *wek
 	return c
 }
 
-// deletingDraining is a joined container being deleted, so it has a deactivation to run.
-func deletingDraining(draining bool) *weka.WekaContainer {
+// deletingDraining is a drained container being deleted after it joined, so it has a deactivation to run.
+func deletingDraining() *weka.WekaContainer {
 	return drainContainer("compute-1", weka.WekaContainerModeCompute, func(c *weka.WekaContainer) {
 		id := 1
-		c.Spec.State, c.Spec.Draining, c.Status.ClusterContainerID = weka.ContainerStateDeleting, draining, &id
+		c.Spec.State, c.Spec.Draining, c.Status.ClusterContainerID = weka.ContainerStateDeleting, true, &id
 	})
 }
 
@@ -102,7 +102,6 @@ func TestSyncDraining(t *testing.T) {
 		name       string
 		annotation string
 		disabled   bool
-		deleting   bool
 		from, want state
 	}{
 		{name: "absent leaves running", from: running, want: running},
@@ -119,18 +118,12 @@ func TestSyncDraining(t *testing.T) {
 		{name: "0 ends its own drain", annotation: "0", from: drained, want: off},
 		{name: "garbage keeps a drain", annotation: "maybe", from: drained, want: drained},
 		{name: "garbage does not drain", annotation: "maybe", from: running, want: running},
-		{name: "deleting, true drains", annotation: "true", deleting: true, from: running, want: on},
-		{name: "deleting, false keeps", annotation: "false", deleting: true, from: drained, want: drained},
-		{name: "deleting, absent keeps", deleting: true, from: drained, want: drained},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			container := drainContainer("compute-1", weka.WekaContainerModeCompute, func(c *weka.WekaContainer) {
 				c.Spec.Draining, c.Status.Status = tc.from.draining, tc.from.status
 				if tc.from.marked {
 					c.Annotations = map[string]string{consts.AnnotationDrainingByNode: "true"}
-				}
-				if tc.deleting {
-					c.Spec.State = weka.ContainerStateDeleting
 				}
 			})
 			r := newDrainLoop(t, drainNode(tc.annotation), container)
@@ -297,44 +290,24 @@ func TestDrainedContainerPodRecreation(t *testing.T) {
 	}
 }
 
-func TestEnsurePodOnDeletionSkippedWhileDraining(t *testing.T) {
-	for _, draining := range []bool{false, true} {
-		r := newDrainLoop(t, drainNode("true"), deletingDraining(draining))
-		step := pickSteps(t, DeletingStateFlow(r), "ensurePodOnDeletion")[0].(*lifecycle.SimpleStep)
-		pass := predicatesPass(step)
-		if pass == draining {
-			t.Errorf("draining=%v: predicates pass = %v", draining, pass)
-		}
-	}
-}
+func TestDrainDoesNotAffectDeletingContainer(t *testing.T) {
+	marked := deletingDraining()
+	marked.Spec.State = weka.ContainerStateActive
+	marked.DeletionTimestamp, marked.Finalizers = new(metav1.Now()), []string{consts.WekaFinalizer}
 
-// Deactivation can take hours: a drain stops the pod without waiting for it and without holding it back.
-func TestStopPodOnDrainOfDeletingContainer(t *testing.T) {
-	for _, draining := range []bool{false, true} {
+	for name, container := range map[string]*weka.WekaContainer{"state deleting": deletingDraining(), "marked for deletion": marked} {
 		pod := drainPod("compute-1")
-		node := drainNode("true")
-		// an unreachable node ends the stop before the exec channel
-		node.Status.Conditions = []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionUnknown}}
-		r := newDrainLoop(t, node, deletingDraining(draining), pod)
-		r.pod = pod
-		deactivated := false
-		steps := append(pickSteps(t, DeletingStateFlow(r), "StopPodOnDrain"), &lifecycle.SimpleStep{
-			Name: "Deactivate",
-			Run:  func(context.Context) error { deactivated = true; return nil },
-		})
-		engine := lifecycle.StepsEngine{Steps: steps}
-		if err := engine.Run(context.Background()); err != nil {
-			t.Fatal(err)
+		r := newDrainLoop(t, drainNode("true"), container, pod)
+		recreate := pickSteps(t, DeletingStateFlow(r), "ensurePodOnDeletion")[0].(*lifecycle.SimpleStep)
+		if container.IsDeletingState() && !predicatesPass(recreate) {
+			t.Errorf("%s: a missing pod is not created again for the deactivation", name)
 		}
-		if !deactivated {
-			t.Errorf("draining=%v: stopping the pod holds back the deactivation", draining)
-		}
-		err := r.Get(context.Background(), client.ObjectKeyFromObject(pod), &v1.Pod{})
-		if client.IgnoreNotFound(err) != nil {
-			t.Fatal(err)
-		}
-		if deleted := err != nil; deleted != draining {
-			t.Errorf("draining=%v: pod deleted = %v", draining, deleted)
+		for _, r.pod = range []*v1.Pod{nil, pod} {
+			for _, step := range pickSteps(t, ActiveStateFlow(r), "SyncDraining", "DeletePodOnDrain", "HoldDrained") {
+				if predicatesPass(step.(*lifecycle.SimpleStep)) {
+					t.Errorf("%s, pod set = %v: %s runs", name, r.pod != nil, step.GetName())
+				}
+			}
 		}
 	}
 }

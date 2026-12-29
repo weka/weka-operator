@@ -16,8 +16,13 @@ import (
 	"github.com/weka/weka-operator/internal/pkg/domain"
 )
 
+// isDraining ignores spec.draining of a container being deleted: its deactivation needs the pod.
 func (r *containerReconcilerLoop) isDraining() bool {
-	return r.container.Spec.Draining
+	return r.container.Spec.Draining && !r.isBeingDeleted()
+}
+
+func (r *containerReconcilerLoop) isBeingDeleted() bool {
+	return r.container.IsDeletingState() || r.container.IsMarkedForDeletion()
 }
 
 // syncDrainingStep must run before initState, which holds unsaved status that the patch would overwrite.
@@ -28,28 +33,26 @@ func (r *containerReconcilerLoop) syncDrainingStep() lifecycle.Step {
 		Predicates: lifecycle.Predicates{
 			func() bool { return resources.IsClusterBackend(r.container) },
 			r.NodeIsSet,
-			// a proxy being deleted is left as it is
-			func() bool { return !r.container.IsSSDProxyContainer() || !r.container.IsDeletingState() },
+			lifecycle.IsNotFunc(r.isBeingDeleted),
 		},
 	}
 }
 
 // syncDraining mirrors the node's drain annotation into spec.draining. A drain it turned on is marked, so
-// that removing the annotation undoes it while one set by hand stays. Nothing is undone during deletion.
+// that removing the annotation undoes it while one set by hand stays.
 func (r *containerReconcilerLoop) syncDraining(ctx context.Context) error {
-	deleting := r.container.IsDeletingState() || r.container.IsMarkedForDeletion()
-	if err := r.applyDrainAnnotation(ctx, deleting); err != nil {
+	if err := r.applyDrainAnnotation(ctx); err != nil {
 		return err
 	}
 	// not left to the pod's own status updates: EnsureDrivers or waitForProxyReady may hold the pod up
 	status := r.container.Status.Status
-	if deleting || r.container.Spec.Draining || (status != weka.Draining && status != weka.Drained) {
+	if r.container.Spec.Draining || (status != weka.Draining && status != weka.Drained) {
 		return nil
 	}
 	return r.updateContainerStatusIfNotEquals(ctx, weka.PodNotRunning)
 }
 
-func (r *containerReconcilerLoop) applyDrainAnnotation(ctx context.Context, deleting bool) error {
+func (r *containerReconcilerLoop) applyDrainAnnotation(ctx context.Context) error {
 	annotation := r.scheduling.BackendsDrainAnnotation
 	value, present := r.node.Annotations[annotation]
 	draining, valid := resources.ParseDrainAnnotation(value)
@@ -64,9 +67,6 @@ func (r *containerReconcilerLoop) applyDrainAnnotation(ctx context.Context, dele
 	}
 
 	mark := draining && (marked || !r.container.Spec.Draining)
-	if deleting && !draining {
-		return nil
-	}
 	if draining == r.container.Spec.Draining && mark == marked {
 		return nil
 	}
