@@ -46,6 +46,7 @@ NUM_CORES = int(os.environ.get("CORES", 0))
 CORE_IDS = os.environ.get("CORE_IDS", "auto")
 NON_DATAPATH_CORE_IDS = os.environ.get("NON_DATAPATH_CORE_IDS", "auto")
 CPU_POLICY = os.environ.get("CPU_POLICY", "auto")
+CPU_LIMIT = int(os.environ.get("CPU_LIMIT", 0))  # set by the operator only on pods sized for exclusive CPUs
 # Flags for `weka local resources cores`.
 MODE_CORES_FLAG = {
     "compute": "--only-compute-cores",
@@ -3202,11 +3203,32 @@ async def reconcile_net_devices() -> bool:
     return len(to_add) > 0 or len(to_remove) > 0 or len(to_readd) > 0
 
 
+def check_exclusive_cores(fatal):
+    """A cpuset bigger than CPU_LIMIT means kubelet's shared CPU pool (see doc/operator/concepts/cpu-policy.md).
+    Fatal only on a container's first creation, so an operator upgrade never stops a running cluster."""
+    if not CPU_LIMIT:
+        return
+    visible = len(os.sched_getaffinity(0))  # own cpuset; /proc/1 is the host's init under hostPID
+    if visible <= CPU_LIMIT:
+        return
+    msg = (
+        f"NON-EXCLUSIVE CORES: the container sees {visible} CPUs but was allotted {CPU_LIMIT}, so its "
+        f"cores are shared with other pods and WEKA performance will suffer. Set kubelet "
+        f"cpuManagerPolicy: static on node {NODE_NAME} and keep the pod Guaranteed "
+        f"(every container, init containers included, with cpu/memory requests equal to limits)."
+    )
+    if fatal:
+        logging.error(msg)
+        sys.exit(1)
+    logging.warning(msg)
+
+
 async def ensure_weka_container():
     resources_dir = f"/opt/weka/data/{NAME}/container"
     os.makedirs(resources_dir, exist_ok=True)
 
     current_containers = await get_containers()
+    check_exclusive_cores(fatal=not current_containers)
 
     if len(current_containers) == 0:
         logging.info("no pre-existing containers, creating")

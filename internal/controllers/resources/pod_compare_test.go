@@ -502,6 +502,7 @@ var excludedEnvNames = map[string]string{
 	"PORT_RANGE":           "client only",
 	"AUTO_REMOVE_TIMEOUT":  "set from the WekaClient only; always 0 on backends",
 	"PRE_RUN_SCRIPT":       "changes only by a direct WekaContainer edit",
+	"CPU_LIMIT":            "derived from the CPU limit, which DiffPods compares; listing it would rotate every pod on upgrade",
 }
 
 // notBackendEnvNames classifies the env names pod.go writes to pods that are never backend pods.

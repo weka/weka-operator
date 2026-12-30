@@ -967,7 +967,42 @@ echo "=== OTEL Init Container Completed ==="`,
 
 	pod.Spec.SecurityContext = GetSecurityProfile()
 
+	addCpuLimitEnv(pod)
+
 	return pod, nil
+}
+
+// addCpuLimitEnv sets CPU_LIMIT, which the runtime compares with its cpuset size to detect kubelet's
+// shared CPU pool (doc/operator/concepts/cpu-policy.md). Only for pods sized for exclusive CPUs: the
+// runtime picks cores from its cpuset (CORE_IDS=auto), and every container has whole-core cpu and
+// memory requests equal to limits. Not under DRA (a resource claim), whose cpuset comes from the claim.
+func addCpuLimitEnv(pod *corev1.Pod) {
+	main, err := GetWekaPodContainer(pod)
+	if err != nil || len(pod.Spec.ResourceClaims) > 0 ||
+		!slices.Contains(main.Env, corev1.EnvVar{Name: "CORE_IDS", Value: "auto"}) {
+		return
+	}
+	cpu := main.Resources.Limits[corev1.ResourceCPU]
+	if cpu.MilliValue()%1000 != 0 {
+		return
+	}
+	all := slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers)
+	for i := range all {
+		if !requestsEqualLimits(all[i].Resources) {
+			return
+		}
+	}
+	main.Env = append(main.Env, corev1.EnvVar{Name: "CPU_LIMIT", Value: strconv.FormatInt(cpu.Value(), 10)})
+}
+
+func requestsEqualLimits(r corev1.ResourceRequirements) bool {
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		req, lim := r.Requests[name], r.Limits[name]
+		if req.IsZero() || req.Cmp(lim) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // applyExtraVolumes appends WekaContainerSpec.ExtraVolumes/ExtraVolumeMounts to the pod. It

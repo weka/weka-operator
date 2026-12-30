@@ -73,14 +73,18 @@ var (
 		"cluster_sizing_mode_flip": {Strict: Error, Relaxed: Error},
 		// Warn: lowering a count is legal and is the step before deleting the surplus containers by hand.
 		"cluster_role_count_decrease": {Strict: Warn, Relaxed: Warn},
+		// Error in both modes; the opt-in is pinning it to warn in Helm.
+		"unsafe_non_exclusive_cpu_policy": {Strict: Error, Relaxed: Error},
 	}
 	wekaContainerUpdateDefaults = map[string]PolicyDefaults{
-		"container_cores_decrease": {Strict: Error, Relaxed: Error},
+		"container_cores_decrease":        {Strict: Error, Relaxed: Error},
+		"unsafe_non_exclusive_cpu_policy": {Strict: Error, Relaxed: Error},
 	}
 	wekaClientUpdateDefaults = map[string]PolicyDefaults{
 		"client_cores_decrease": {Strict: Error, Relaxed: Error},
 		// Error in both modes: otherwise the pod build fails (manual without coreIds) or the core
 		// lists are silently ignored.
-		"client_cpu_policy_core_ids": {Strict: Error, Relaxed: Error},
+		"client_cpu_policy_core_ids":      {Strict: Error, Relaxed: Error},
+		"unsafe_non_exclusive_cpu_policy": {Strict: Error, Relaxed: Error},
 	}
 )

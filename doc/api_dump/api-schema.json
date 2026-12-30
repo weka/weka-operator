@@ -4921,7 +4921,7 @@
           "type": {
             "$ref": "#/definitions/CpuPolicy"
           },
-          "description": "cpu policy to use for scheduling cores for weka, unless instructed by weka team, keep default of auto\nmanual and shared are same, with shared being deprecated\nwhen manual is used - no exclusive cores will be allocaated on k8s/cgroup level, assuming good alignment of cores usage across different applications, like weka and slurm\nthere is no need to specify siblings in this list, but on the side of other applications like slurm, both weka core and its siblings should be excluded from used cpu set",
+          "description": "cpu policy to use for scheduling cores for weka, unless instructed by weka team, keep default of auto\nmanual and shared give weka no exclusive cores on k8s/cgroup level: manual pins weka to roleCoreIds, shared to cores of the pod's shared cpuset.\nWith manual, other applications (like slurm) must be kept off weka cores.\nthere is no need to specify siblings in this list, but on the side of other applications like slurm, both weka core and its siblings should be excluded from used cpu set",
           "optional": true
         },
         {

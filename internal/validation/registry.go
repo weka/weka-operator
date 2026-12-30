@@ -42,21 +42,23 @@ var (
 		&clientWekahomeCacertUsable{},
 	}
 
-	// Update-only registries: validators that require both old and new objects.
-	// WekaClusterUpdate also runs on WekaCluster create, with a nil oldObj.
+	// Update registries: validators that compare old and new objects. They also run on create, with a
+	// nil oldObj, and each must handle that.
 	WekaClusterUpdate = []UpdateValidator{
 		&clusterCoresDecrease{},
 		&clusterSizingModeFlip{},
 		&clusterIpRanges{},
 		&clusterIpRangesCrossCluster{},
 		&clusterRoleCountDecrease{},
+		&unsafeNonExclusiveCpuPolicy{},
 	}
 	WekaContainerUpdate = []UpdateValidator{
 		&containerCoresDecrease{},
+		&unsafeNonExclusiveCpuPolicy{},
 	}
-	// Also run on WekaClient create, with a nil oldObj.
 	WekaClientUpdate = []UpdateValidator{
 		&clientCoresDecrease{},
 		&clientCpuPolicyCoreIds{},
+		&unsafeNonExclusiveCpuPolicy{},
 	}
 )
