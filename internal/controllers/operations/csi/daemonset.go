@@ -246,6 +246,7 @@ func NewCsiNodeDaemonSet(ctx context.Context, csiGroupName string, wekaClient *w
 	}
 
 	privileged := true
+	rootUID := int64(0)
 
 	args := []string{
 		"--v=$(LOG_LEVEL)",
@@ -432,6 +433,8 @@ func NewCsiNodeDaemonSet(ctx context.Context, csiGroupName string, wekaClient *w
 							Name: "wekafs",
 							SecurityContext: &corev1.SecurityContext{
 								Privileged: &privileged,
+								// Mounting needs root; the csi-wekafs image defaults to a non-root user (certification).
+								RunAsUser: &rootUID,
 							},
 							Image:           config.Config.Csi.WekafsImage,
 							ImagePullPolicy: corev1.PullIfNotPresent,

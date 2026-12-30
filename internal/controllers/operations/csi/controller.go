@@ -158,6 +158,7 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 	namespace, _ := util2.GetPodNamespace() //nolint:errcheck // namespace used for object metadata only; failure falls back to empty string
 
 	privileged := true
+	rootUID := int64(0)
 	replicas := int32(2)
 	podLabels := map[string]string{
 		"app":       name,
@@ -357,6 +358,8 @@ func NewCsiControllerDeployment(ctx context.Context, csiGroupName string, wekaCl
 							Name: "wekafs",
 							SecurityContext: &corev1.SecurityContext{
 								Privileged: &privileged,
+								// Mounting needs root; the csi-wekafs image defaults to a non-root user (certification).
+								RunAsUser: &rootUID,
 							},
 							Image:           config.Config.Csi.WekafsImage,
 							ImagePullPolicy: corev1.PullIfNotPresent,
