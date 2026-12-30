@@ -217,6 +217,31 @@ jobs:
       - name: Commitlint
         uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
 
+  # Review fixes land as separate commits so reviewers see each change; a PR merges as one commit.
+  # A pending "Single commit" status (not a failure) marks a PR that still needs squashing; it runs on
+  # every stack layer, since each layer merges as its own commit.
+  single-commit:
+    name: Single commit status
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report whether the PR is squashed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$COMMITS" -gt 1 ]; then
+            state=pending desc="$COMMITS commits: squash to one before merging"
+          else
+            state=success desc="One commit"
+          fi
+          gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context="Single commit" -f description="$desc" \
+            || echo "::warning::Could not set the Single commit status (fork PRs have a read-only token)"
+
   secret-scan:
     name: Secret Scan (gitleaks)
     needs: stack_gate
