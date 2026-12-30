@@ -617,20 +617,21 @@ func TestPodResourceAndInitNamesAreClassified(t *testing.T) {
 // excludedFields classifies the other pod spec, weka container and init container fields pod.go sets that DiffPods
 // deliberately ignores.
 var excludedFields = map[string]string{
-	"spec.affinity":                      "scheduling",
-	"spec.tolerations":                   "scheduling; updated on the live pod in place",
-	"spec.topologySpreadConstraints":     "scheduling",
-	"spec.priorityClassName":             "differs between the first and later builds (Targeted class once status.nodeAffinity is set)",
-	"spec.imagePullSecrets":              "changes via HandleSpecUpdates, matters only at image pull time",
-	"spec.securityContext":               "environment-dependent: SCC and webhooks add fields",
-	"spec.hostPID":                       "changes only by a direct WekaContainer edit",
-	"spec.terminationGracePeriodSeconds": "admission policies rewrite it on every create",
-	"containers[0].name":                 "lookup key",
-	"containers[0].image":                "image has its own flow",
-	"containers[0].imagePullPolicy":      "admission rewrites it on every create",
-	"containers[0].ports":                "set from spec.exposePorts, which no controller writes (legacy field)",
-	"initContainers[*].imagePullPolicy":  "admission rewrites it on every create",
-	"initContainers[*].image":            "admission can pin it to a digest on every create, which would loop rotation; changes via helm, picked up at the next pod restart",
+	"spec.affinity":                           "scheduling",
+	"spec.tolerations":                        "scheduling; updated on the live pod in place",
+	"spec.topologySpreadConstraints":          "scheduling",
+	"spec.priorityClassName":                  "differs between the first and later builds (Targeted class once status.nodeAffinity is set)",
+	"spec.imagePullSecrets":                   "changes via HandleSpecUpdates, matters only at image pull time",
+	"spec.securityContext":                    "environment-dependent: SCC and webhooks add fields",
+	"spec.hostPID":                            "changes only by a direct WekaContainer edit",
+	"spec.terminationGracePeriodSeconds":      "admission policies rewrite it on every create",
+	"containers[0].name":                      "lookup key",
+	"containers[0].image":                     "image has its own flow",
+	"containers[0].imagePullPolicy":           "admission rewrites it on every create",
+	"containers[0].ports":                     "set from spec.exposePorts, which no controller writes (legacy field)",
+	"containers[0].securityContext.runAsUser": "pods created without it already run as root (every image run here defaults to root); comparing it would rotate every backend",
+	"initContainers[*].imagePullPolicy":       "admission rewrites it on every create",
+	"initContainers[*].image":                 "admission can pin it to a digest on every create, which would loop rotation; changes via helm, picked up at the next pod restart",
 }
 
 // keyedPaths are the pod and container fields DiffPods compares as keyed lists rather than through comparedFields.
@@ -704,9 +705,9 @@ func TestPodFieldsAreClassified(t *testing.T) {
 		pod := mustPod(t, weka.WekaContainerModeCompute, nil)
 		pod.Spec.Hostname = "host"
 		pod.Spec.Containers[0].WorkingDir = "/work"
-		pod.Spec.Containers[0].SecurityContext.RunAsUser = ptr.To[int64](1)
+		pod.Spec.Containers[0].SecurityContext.RunAsGroup = ptr.To[int64](1)
 		got := unclassifiedPaths(pod)
-		want := []string{"containers[0].securityContext.runAsUser", "containers[0].workingDir", "spec.hostname"}
+		want := []string{"containers[0].securityContext.runAsGroup", "containers[0].workingDir", "spec.hostname"}
 		if !slices.Equal(got, want) {
 			t.Errorf("unclassifiedPaths = %q, want %q", got, want)
 		}
