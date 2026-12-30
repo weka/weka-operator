@@ -17,6 +17,10 @@ csi:
   registrarImage: registry.redhat.io/openshift4/ose-csi-node-driver-registrar-rhel9:v4.20
   livenessProbeImage: registry.redhat.io/openshift4/ose-csi-livenessprobe-rhel9:v4.20
 
+# Red Hat's certified Envoy (OpenShift Service Mesh 3, Envoy 1.34) for the WekaCluster management proxy. The operator
+# runs `envoy -c` itself, so the image's pilot-agent entrypoint is not used.
+envoyImage: registry.redhat.io/openshift-service-mesh/istio-proxyv2-rhel9:1.26.8
+
 # COSI (Tech Preview) is off in OLM bundles: its driver and sidecar images are not certified; keep them out of relatedImages.
 cosi:
   installationEnabled: false
