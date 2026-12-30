@@ -80,6 +80,18 @@ Error from server (Forbidden): error when creating "my-cluster.yaml": admission 
 Core lists are copied to client containers only at creation, so changes would not reach existing
 containers. See `concepts/cpu-policy.md`.
 
+## Non-exclusive CPU policies
+
+`unsafe_non_exclusive_cpu_policy` (rejects in both postures) rejects `cpuPolicy: manual` and `cpuPolicy: shared` on a WekaCluster, a WekaClient or a WekaContainer that no WekaCluster or WekaClient owns.
+
+| Change | Result |
+|---|---|
+| Create with `manual` or `shared` | reject |
+| Update that changes `cpuPolicy` to `manual` or `shared` | reject (a WekaClient is also rejected by `client_cpu_policy_core_ids`, whatever this policy is set to: recreate it) |
+| Update of an object already on `manual` or `shared` | allowed, so objects created before this policy stay editable |
+
+Both policies give weka cores that other processes can also use. With `manual`, every other process on every backend and client node must be pinned off the listed `coreIds`. Almost no deployment needs this; use `auto`. To allow it, set `admissionPolicies.policies.unsafe_non_exclusive_cpu_policy: warn`. See `concepts/cpu-policy.md`.
+
 ## Posture: strict vs relaxed
 
 - **Relaxed** (default): most policies emit warnings so non-compliant specs

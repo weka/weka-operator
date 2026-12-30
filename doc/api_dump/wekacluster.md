@@ -82,7 +82,7 @@
 | roleNuma | RoleNumaSelector | NUMA configuration for the weka containers per role, overrides global numa |
 | failureDomain | *FailureDomain | failure domain configuration for weka containers |
 | podConfig | *PodConfiguration | advanced pod affinities configuration |
-| cpuPolicy | CpuPolicy | cpu policy to use for scheduling cores for weka, unless instructed by weka team, keep default of auto<br>manual and shared are same, with shared being deprecated<br>when manual is used - no exclusive cores will be allocaated on k8s/cgroup level, assuming good alignment of cores usage across different applications, like weka and slurm<br>there is no need to specify siblings in this list, but on the side of other applications like slurm, both weka core and its siblings should be excluded from used cpu set |
+| cpuPolicy | CpuPolicy | cpu policy to use for scheduling cores for weka, unless instructed by weka team, keep default of auto<br>manual and shared give weka no exclusive cores on k8s/cgroup level: manual pins weka to roleCoreIds, shared to cores of the pod's shared cpuset.<br>With manual, other applications (like slurm) must be kept off weka cores.<br>there is no need to specify siblings in this list, but on the side of other applications like slurm, both weka core and its siblings should be excluded from used cpu set |
 | tracesConfiguration | *TracesConfiguration | traces capacities configuration for weka containers |
 | tolerations | []string | simplified tolerations, checked only by key existence, expanding to NoExecute\|NoSchedule tolerations |
 | rawTolerations | []v1.Toleration | tolerations in standard k8s format |

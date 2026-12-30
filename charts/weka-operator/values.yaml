@@ -1034,6 +1034,10 @@ admissionPolicies:
   #
   #   # Decreasing spec.coresNum on a WekaClient is denied.
   #   client_cores_decrease:                default  # strict: error  | relaxed: error
+  #
+  #   # cpuPolicy manual/shared (non-exclusive cores) is denied on create and on change-to.
+  #   # Set to warn to allow them. See doc/operator/operations/admission-control.md.
+  #   unsafe_non_exclusive_cpu_policy:      default  # strict: error  | relaxed: error
 
 
 # -- Bind-mount the host's /run/weka/ephemeral/shared-netns into weka runtime containers with bidirectional

@@ -28,8 +28,10 @@ func RegisterWekaContainerWebhookWithManager(mgr ctrl.Manager) error {
 // Webhook config lives in manager.go::buildVWC. Path is GVK-derived by
 // controller-runtime and asserted against the constant in manager_test.go.
 
-func (v *WekaContainerCustomValidator) ValidateCreate(_ context.Context, _ *wekav1alpha1.WekaContainer) (admission.Warnings, error) {
-	return nil, nil
+// ValidateCreate runs the update validators that handle a nil oldObj.
+func (v *WekaContainerCustomValidator) ValidateCreate(ctx context.Context, c *wekav1alpha1.WekaContainer) (admission.Warnings, error) {
+	warns, errs := evaluateUpdate(ctx, v.Client, nil, c, validation.WekaContainerUpdate, wekaContainerUpdateDefaults, config.Config.AdmissionPolicies)
+	return warns, errs.ToAggregate()
 }
 
 // ValidateUpdate short-circuits on unchanged spec — same finalizer-deadlock

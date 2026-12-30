@@ -9,7 +9,7 @@
         <summary>Where a WekaContainer's status comes from (weka local ps through pods/exec); PodNotRunning versus Error when the pod cannot be created; deletion of stuck ad-hoc containers (no pod, or a pod making no progress) and the DeletionSlow event; and what the operator does when the API server or exec channel fails: no status change or events, a 30-60s requeue floor, and Unknown after containerHealth.unreachableTimeout.</summary>
     </file>
     <file relpath="operator/concepts/cpu-policy.md">
-        <tags>cpuPolicy, auto, manual, coreIds, hyperthreading, core allocation, DPDK processes, management processes</tags>
+        <tags>cpuPolicy, auto, manual, coreIds, hyperthreading, core allocation, DPDK processes, management processes, exclusive cores, cpuManagerPolicy static, NON-EXCLUSIVE CORES, CPU_LIMIT, unsafe_non_exclusive_cpu_policy</tags>
         <summary>Explains CPU policy configuration options for WekaCluster and WekaClient resources, including automatic hyperthreading detection, manual core assignment, and core allocation best practices for DPDK and management processes.</summary>
     </file>
     <file relpath="operator/concepts/numa-alignment.md">
@@ -98,7 +98,7 @@
 
     <!-- Operator Operations -->
     <file relpath="operator/operations/admission-control.md">
-        <tags>admission control, validating webhook, ValidatingWebhookConfiguration, admissionPolicies, mode, strict, relaxed, skip-admission, enableAdmissionControl, policy override, kubectl warning</tags>
+        <tags>admission control, validating webhook, ValidatingWebhookConfiguration, admissionPolicies, mode, strict, relaxed, skip-admission, enableAdmissionControl, policy override, kubectl warning, unsafe_non_exclusive_cpu_policy, cpuPolicy manual, cpuPolicy shared</tags>
         <summary>Operator admission control: configuration knobs, customer-visible warning/error UX, escape hatches, and behavior during rolling restarts. References values.yaml for the per-policy table.</summary>
     </file>
     <file relpath="operator/operations/weka-cluster-ops.md">
