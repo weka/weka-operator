@@ -227,6 +227,9 @@ func (f *PodFactory) Create(ctx context.Context, podImage *string) (*corev1.Pod,
 					Command:         []string{"python3", "/opt/weka_runtime.py"},
 					SecurityContext: &corev1.SecurityContext{
 						Privileged: &[]bool{true}[0],
+						// weka_runtime.py needs root (devices, host paths, modules). Explicit, because images run here may
+						// default to a non-root user: the sign tool image for drive operations does, for certification.
+						RunAsUser: ptr.To(int64(0)),
 					},
 					Ports: func() []corev1.ContainerPort {
 						if len(f.container.Spec.ExposePorts) == 0 {
