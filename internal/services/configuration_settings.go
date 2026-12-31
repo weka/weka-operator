@@ -109,7 +109,7 @@ type NodeAgentSettings struct {
 	NodeSelector   map[string]string
 	Affinity       corev1.Affinity
 	// PersistencePath is the host directory behind the agent's persistent state; the agent mounts its
-	// shared subdirectory.
+	// shared subdirectory. Empty unless configured: the node-agent DaemonSet then derives it from the nodes' discovered OS.
 	PersistencePath string
 	// KubeletPath locates the kubelet device-plugins directory, mounted only when the device plugin is enabled.
 	KubeletPath         string
@@ -210,8 +210,7 @@ func defaultNodeAgentSettings() NodeAgentSettings {
 				},
 			},
 		},
-		PersistencePath: "/opt/k8s-weka",
-		KubeletPath:     "/var/lib/kubelet",
+		KubeletPath: "/var/lib/kubelet",
 	}
 }
 

@@ -1180,8 +1180,10 @@ spec:
                             type: object
                           persistencePath:
                             description: |-
-                              PersistencePath is the host path used for node-agent persistence. Default is /opt/k8s-weka; use
-                              /root/k8s-weka on OpenShift and /mnt/stateful_partition/k8s-weka on Google Container-Optimized OS.
+                              PersistencePath is the host path used for node-agent persistence. By default it follows the nodes' OS as the
+                              operator's node discovery reports it, like the WEKA containers' own path: /root/k8s-weka when every node runs
+                              RHCOS (OpenShift), /mnt/stateful_partition/k8s-weka when every node runs Google Container-Optimized OS,
+                              /opt/k8s-weka otherwise. Set it explicitly on a cluster that mixes those OSes.
                             type: string
                           resources:
                             description: Resources of the node-agent container. Replaces

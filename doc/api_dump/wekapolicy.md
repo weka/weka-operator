@@ -319,7 +319,7 @@
 | tolerations | []corev1.Toleration | Tolerations of the node-agent pods. Default tolerates every taint. |
 | nodeSelector | map[string]string | NodeSelector of the node-agent pods. |
 | affinity | *corev1.Affinity | Affinity of the node-agent pods. Default requires a linux node with amd64 or arm64 architecture. |
-| persistencePath | *string | PersistencePath is the host path used for node-agent persistence. Default is /opt/k8s-weka; use<br>/root/k8s-weka on OpenShift and /mnt/stateful_partition/k8s-weka on Google Container-Optimized OS. |
+| persistencePath | *string | PersistencePath is the host path used for node-agent persistence. By default it follows the nodes' OS as the<br>operator's node discovery reports it, like the WEKA containers' own path: /root/k8s-weka when every node runs<br>RHCOS (OpenShift), /mnt/stateful_partition/k8s-weka when every node runs Google Container-Optimized OS,<br>/opt/k8s-weka otherwise. Set it explicitly on a cluster that mixes those OSes. |
 | kubeletPath | *string | KubeletPath is the kubelet directory of the nodes, used to locate the kubelet device-plugins<br>directory. Default is /var/lib/kubelet. |
 | devicePlugin | *NodeAgentDevicePluginSpec | DevicePlugin configures the NUMA region device plugin. |
 

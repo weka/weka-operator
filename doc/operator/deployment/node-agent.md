@@ -18,7 +18,6 @@ spec:
           type: RollingUpdate
           rollingUpdate:
             maxUnavailable: 1
-        persistencePath: /root/k8s-weka
 ```
 
 ## Fields
@@ -30,7 +29,7 @@ spec:
 | `tolerations` | `[{operator: Exists}]` |
 | `nodeSelector` | none |
 | `affinity` | required node affinity: `kubernetes.io/os` in `linux`, `kubernetes.io/arch` in `amd64`, `arm64` |
-| `persistencePath` | `/opt/k8s-weka`; the agent mounts `<persistencePath>/shared`. Use `/root/k8s-weka` on OpenShift and `/mnt/stateful_partition/k8s-weka` on Google Container-Optimized OS |
+| `persistencePath` | follows the nodes' OS as the operator's node discovery reports it, like the WEKA containers' own path: `/root/k8s-weka` when every node runs RHCOS (OpenShift), `/mnt/stateful_partition/k8s-weka` when every node runs Google Container-Optimized OS, `/opt/k8s-weka` otherwise. The agent mounts `<persistencePath>/shared`, where the containers keep their sockets, so on a cluster that mixes those OSes set it explicitly; the operator logs a warning there |
 | `kubeletPath` | `/var/lib/kubelet`; locates the kubelet `device-plugins` directory |
 | `devicePlugin.enabled` | `false`; see [NUMA alignment](../concepts/numa-alignment.md) |
 
