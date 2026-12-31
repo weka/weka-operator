@@ -419,7 +419,7 @@ func TestSettingsFromPayloadNodeAgent(t *testing.T) {
 	})
 
 	t.Run("defaults match the previous chart values", func(t *testing.T) {
-		if defaults.PersistencePath != "/opt/k8s-weka" || defaults.KubeletPath != "/var/lib/kubelet" || defaults.DevicePluginEnabled {
+		if defaults.PersistencePath != "" || defaults.KubeletPath != "/var/lib/kubelet" || defaults.DevicePluginEnabled {
 			t.Errorf("unexpected path/device plugin defaults: %+v", defaults)
 		}
 		if got := defaults.UpdateStrategy.RollingUpdate.MaxUnavailable.String(); got != "100%" {

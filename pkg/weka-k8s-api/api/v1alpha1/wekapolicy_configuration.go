@@ -154,8 +154,10 @@ type NodeAgentSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 	// Affinity of the node-agent pods. Default requires a linux node with amd64 or arm64 architecture.
 	Affinity *corev1.Affinity `json:"affinity,omitempty"`
-	// PersistencePath is the host path used for node-agent persistence. Default is /opt/k8s-weka; use
-	// /root/k8s-weka on OpenShift and /mnt/stateful_partition/k8s-weka on Google Container-Optimized OS.
+	// PersistencePath is the host path used for node-agent persistence. By default it follows the nodes' OS as the
+	// operator's node discovery reports it, like the WEKA containers' own path: /root/k8s-weka when every node runs
+	// RHCOS (OpenShift), /mnt/stateful_partition/k8s-weka when every node runs Google Container-Optimized OS,
+	// /opt/k8s-weka otherwise. Set it explicitly on a cluster that mixes those OSes.
 	PersistencePath *string `json:"persistencePath,omitempty"`
 	// KubeletPath is the kubelet directory of the nodes, used to locate the kubelet device-plugins
 	// directory. Default is /var/lib/kubelet.

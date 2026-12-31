@@ -7,7 +7,11 @@ import (
 	"net"
 	"os"
 	"runtime/debug"
+	"slices"
+	"sort"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -16,13 +20,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/weka/weka-operator/internal/config"
 	"github.com/weka/weka-operator/internal/controllers/resources"
 	"github.com/weka/weka-operator/internal/services"
+	"github.com/weka/weka-operator/internal/services/discovery"
 	"github.com/weka/weka-operator/pkg/util"
+	weka "github.com/weka/weka-operator/pkg/weka-k8s-api/api/v1alpha1"
 )
 
 const (
@@ -188,6 +196,13 @@ func EnsureNodeAgentDaemonSet(ctx context.Context, c client.Client) error {
 	}
 
 	nodeAgentSettings := services.GetSettings(ctx).NodeAgent
+	if nodeAgentSettings.PersistencePath == "" {
+		path, err := derivePersistencePath(ctx, c, &nodeAgentSettings, namespace)
+		if err != nil {
+			return err
+		}
+		nodeAgentSettings.PersistencePath = path
+	}
 	// Create/Update decode the API response into target; the copy keeps that out of the shared settings.
 	target := NewNodeAgentDaemonSet(&nodeAgentSettings, operatorDeployment).DeepCopy()
 	target.Namespace = namespace
@@ -221,6 +236,98 @@ func EnsureNodeAgentDaemonSet(ctx context.Context, c client.Client) error {
 	keepUnownedMetadata(existing, target)
 	target.ResourceVersion = existing.ResourceVersion
 	return c.Update(ctx, target)
+}
+
+// lastMixedBases is the set of bases last reported as mixed, so the warning is logged when it changes rather than on
+// every tick.
+var lastMixedBases atomic.Value
+
+// derivePersistencePath returns the agent's persistence path when the configuration leaves it unset. An unambiguous
+// result from the nodes wins; otherwise (nothing discovered yet, or nodes with different bases) the path the existing
+// DaemonSet mounts is kept, so a node joining or being rediscovered does not move a working agent. Only without a
+// DaemonSet does it fall back to the generic base.
+func derivePersistencePath(ctx context.Context, c client.Client, settings *services.NodeAgentSettings, namespace string) (string, error) {
+	logger := instrumentation.CurrentSpanLogger(ctx)
+
+	nodes := &corev1.NodeList{}
+	if err := c.List(ctx, nodes, client.MatchingLabels(settings.NodeSelector)); err != nil {
+		return "", errors.Wrap(err, "failed to list nodes for the node-agent persistence path")
+	}
+	bases := persistenceBasesForNodes(nodes.Items, &settings.Affinity, settings.Tolerations)
+
+	var mixed string
+	if len(bases) > 1 {
+		mixed = strings.Join(bases, ",")
+	}
+	if prev, _ := lastMixedBases.Load().(string); prev != mixed {
+		lastMixedBases.Store(mixed)
+		if mixed != "" {
+			logger.Info("Node-agent nodes use different WEKA persistence paths; keeping the current one. Set nodeAgent.persistencePath in the configuration WekaPolicy", "bases", mixed)
+		}
+	}
+	if len(bases) == 1 {
+		return bases[0], nil
+	}
+
+	existing := &appsv1.DaemonSet{}
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: config.Config.NodeAgentDaemonSetName}, existing)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", errors.Wrap(err, "failed to get node-agent daemonset")
+	}
+	if current := mountedPersistencePath(existing); current != "" {
+		return current, nil
+	}
+	return weka.PersistencePathBase, nil
+}
+
+// persistenceBasesForNodes returns, sorted, the persistence bases the WEKA containers use on the nodes the agent runs
+// on, from the same discovery result and function they use (GetHostsidePersistenceBaseLocation): the agent must mount
+// the same directory to reach their sockets, and one DaemonSet has one path. Nodes the agent's required affinity or
+// tolerations keep it off, and nodes whose discovery is missing or not current (other boot, older schema; the
+// containers rediscover those first), do not count.
+func persistenceBasesForNodes(nodes []corev1.Node, affinity *corev1.Affinity, tolerations []corev1.Toleration) []string {
+	required := nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: corev1.PodSpec{Affinity: affinity}})
+	set := map[string]struct{}{}
+	for i := range nodes {
+		node := &nodes[i]
+		if match, err := required.Match(node); err != nil || !match || !toleratesNode(node, tolerations) {
+			continue
+		}
+		info, ok := discovery.NodeInfoFromAnnotation(node)
+		if !ok || !info.IsCurrentFor(node) {
+			continue
+		}
+		set[info.GetHostsidePersistenceBaseLocation()] = struct{}{}
+	}
+	bases := make([]string, 0, len(set))
+	for base := range set {
+		bases = append(bases, base)
+	}
+	sort.Strings(bases)
+	return bases
+}
+
+func toleratesNode(node *corev1.Node, tolerations []corev1.Toleration) bool {
+	for i := range node.Spec.Taints {
+		taint := &node.Spec.Taints[i]
+		if taint.Effect == corev1.TaintEffectPreferNoSchedule {
+			continue
+		}
+		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(klog.Background(), taint, true) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// mountedPersistencePath returns the persistence path a live DaemonSet mounts, or "" when there is none.
+func mountedPersistencePath(ds *appsv1.DaemonSet) string {
+	for _, v := range ds.Spec.Template.Spec.Volumes {
+		if v.Name == "weka-persistence" && v.HostPath != nil {
+			return strings.TrimSuffix(v.HostPath.Path, "/shared")
+		}
+	}
+	return ""
 }
 
 // keepUnownedMetadata carries over keys other tools set on the live object: dropping a pod-template label or
