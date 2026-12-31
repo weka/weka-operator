@@ -355,7 +355,7 @@ allowMultipleProtocolsPerNode: false
 
 # -- Image of the drive signing tool.
 # @section -- Images
-signDrivesImage: quay.io/weka.io/weka-sign-tool:cfbc60804cb627bcd3b7fde8e9c5e82f6f24c0be-multiarch  # +multiarch build
+signDrivesImage: quay.io/weka.io/weka-sign-tool:c1ed910e804e76f2a8e712d334c4f79057154931-multiarch  # +multiarch build
 
 # -- Taskmon settings; `defaultImage` is the default taskmon image.
 # @section -- Images
