@@ -90,15 +90,11 @@ when there is one. Existing history is the bar:
 ### Review fixes
 
 Once a PR has review comments, do not amend or rewrite its reviewed commits. Push each fix
-as a new commit on the same PR (`git commit --fixup=<commit>`, or a one-line conventional
-subject) so human and bot reviewers see what changed since their review, and "Fixed in
-<sha>" replies keep pointing at real commits. Rebasing onto a new base is fine.
-
-A PR merges as one commit. Before merging, squash it to one commit with the PR's title
-(`git rebase -i --autosquash <base>`), then force-push; the "Single commit" status turns
-green. In a stack, squash each layer in place: `git rebase -i --no-autosquash --update-refs <base>`,
-marking each follow-up commit `fixup` where it stands (`--autosquash` moves fixups ahead of
-later layers and conflicts).
+as a new commit on the same PR (a one-line conventional subject) so human and bot reviewers
+see what changed since their review, and "Fixed in <sha>" replies keep pointing at real
+commits. Rebasing onto a new base or restacking (`gh stack rebase`) is fine: it moves
+commits without changing them. Do not squash before merge: PRs are squash-merged, so each
+lands on main as one commit titled with the PR title. Merging is left to the user.
 
 ## Code Style
 
