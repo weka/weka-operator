@@ -72,7 +72,7 @@ helm upgrade --install weka-operator oci://quay.io/weka.io/helm/weka-operator \
 | image.tag | string | the chart version | Operator image tag. Override only. |
 | imagePullSecret | string | `""` | Name of an existing imagePullSecret to attach to operator pods (optional). |
 | maintenanceImage | string | `"registry.access.redhat.com/ubi9/ubi-minimal:9.9-1797496055"` | Image used for maintenance pods; can be overridden with any other basic linux image. If required, a pull secret for it can be set with `maintenanceImagePullSecret` (commented out by default). |
-| signDrivesImage | string | `"quay.io/weka.io/weka-sign-tool:cfbc60804cb627bcd3b7fde8e9c5e82f6f24c0be-multiarch"` | Image of the drive signing tool. |
+| signDrivesImage | string | `"quay.io/weka.io/weka-sign-tool:c1ed910e804e76f2a8e712d334c4f79057154931-multiarch"` | Image of the drive signing tool. |
 | taskmon | object | `{"defaultImage":"quay.io/weka.io/taskmon:6445ca714be5fde7750afed70810d765ceaae4d6_x86_64-ubi"}` | Taskmon settings; `defaultImage` is the default taskmon image. |
 
 ### Capacity planner tool
