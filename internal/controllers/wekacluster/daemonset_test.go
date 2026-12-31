@@ -403,6 +403,7 @@ func useSettings(t *testing.T) {
 	prevNs := globalconfig.Config.OperatorPodNamespace
 	globalconfig.Config.OperatorPodNamespace = "weka-operator-system"
 	t.Cleanup(func() { globalconfig.Config.OperatorPodNamespace = prevNs })
+	t.Cleanup(services.ResetSettingsForTest)
 	if err := services.RefreshSettings(context.Background(), newFakeClient(t)); err != nil {
 		t.Fatalf("RefreshSettings: %v", err)
 	}

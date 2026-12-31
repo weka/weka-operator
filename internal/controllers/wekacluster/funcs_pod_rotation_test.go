@@ -56,7 +56,7 @@ func TestPodRotationEnabled_PolicyDefaultDecides(t *testing.T) {
 			t.Fatalf("RefreshSettings: %v", err)
 		}
 	}
-	t.Cleanup(func() { _ = services.RefreshSettings(ctx, newFakeClient(t)) })
+	t.Cleanup(services.ResetSettingsForTest)
 
 	policy := &weka.WekaPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "configuration", Namespace: "weka-operator-system"},
