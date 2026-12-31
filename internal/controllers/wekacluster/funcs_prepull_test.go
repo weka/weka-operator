@@ -15,11 +15,6 @@ import (
 // the operator process, and this test binary with it.
 func TestHandleImagePrePullUnusableConfiguration(t *testing.T) {
 	useSettings(t)
-	t.Cleanup(func() {
-		if err := services.RefreshSettings(context.Background(), newFakeClient(t)); err != nil {
-			t.Errorf("RefreshSettings: %v", err)
-		}
-	})
 	policy := func(name string) *weka.WekaPolicy {
 		p := &weka.WekaPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: globalconfig.Config.OperatorPodNamespace}}
 		p.Spec.Payload.Configuration = &weka.ConfigurationPayload{}
