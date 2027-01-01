@@ -32,10 +32,22 @@ async def operator_ubi(src: Directory, sock: Socket, gh_token: Optional[Secret] 
     base = dag.container(platform=dagger.Platform(platform)) if platform else dag.container()
     return await (
         base
-        .from_("registry.access.redhat.com/ubi9/ubi")
+        .from_(await _final_base_image(src))
+        .with_file("/licenses/LICENSE", src.file("LICENSE"))
         .with_file("/weka-operator", built.file("/out/weka-operator"))
         .with_file("/weka-capacity", built.file("/out/weka-capacity"))
+        .with_user("65532:65532")
+        .with_entrypoint(["/weka-operator"])
     )
+
+
+async def _final_base_image(src: Directory) -> str:
+    """The base of image.Dockerfile's final stage, so CI images run on the same pinned base as release images."""
+    for line in (await src.file("image.Dockerfile").contents()).splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[0].upper() == "FROM" and parts[2].lower() == "as" and parts[3] == "final":
+            return parts[1]
+    raise ValueError("image.Dockerfile has no 'FROM <image> as final' stage")
 
 
 async def _calc_operator_version(src: Directory, version: str = "") -> str:
