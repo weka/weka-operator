@@ -91,6 +91,7 @@ spec:
 - Drives are signed with proxy system GUID (not a cluster-specific GUID)
 - Drive information stored in node annotation: `weka.io/weka-shared-drives`
 - Extended resource created: `weka.io/shared-drives-capacity` (total GiB available)
+- Shared drives are keyed by serial. When `weka-sign-drive` reports none (seen on SCSI block volumes), the serial comes from the disk scan; a signed drive with no serial from either is not recorded, and the sign container gets a `ProxyDrivesWithoutSerial` Warning event. If no drive on the node could be recorded, the node's annotation and sign hash are left unwritten so a later run retries it.
 
 **Important:** Do NOT specify `spec.image` - the operator automatically uses the appropriate signing image.
 
