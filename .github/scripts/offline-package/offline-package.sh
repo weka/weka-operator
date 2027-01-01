@@ -293,10 +293,11 @@ copy_image() {
   local ref="$1" layout="$2" platforms="$3"
   local src="docker://$ref" dst="oci:$layout:$ref"
 
+  # An oci: layout cannot store signatures; skopeo fails on signed sources such as Red Hat images.
   if [[ -n "$platforms" ]]; then
-    skopeo_run copy --multi-arch "$platforms" --strip-removed-platforms "$src" "$dst" >&2
+    skopeo_run copy --remove-signatures --multi-arch "$platforms" --strip-removed-platforms "$src" "$dst" >&2
   else
-    skopeo_run copy "$src" "$dst" >&2
+    skopeo_run copy --remove-signatures "$src" "$dst" >&2
   fi
 }
 

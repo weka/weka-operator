@@ -179,7 +179,7 @@ test_copy_image_tag() {
 
   copy_image "$ref" /layout linux/amd64,linux/arm64
 
-  local want="copy --multi-arch linux/amd64,linux/arm64 --strip-removed-platforms"
+  local want="copy --remove-signatures --multi-arch linux/amd64,linux/arm64 --strip-removed-platforms"
   assert_out "$want docker://$ref oci:/layout:$ref" cat "$log"
 }
 
