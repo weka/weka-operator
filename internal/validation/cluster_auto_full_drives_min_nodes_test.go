@@ -215,6 +215,21 @@ func TestAutoFullDrivesMinNodes_NilTemplate(t *testing.T) {
 	}
 }
 
+// TestAutoFullDrivesMinNodes_ExpandClusterSkipped: an expand cluster joins an existing weka cluster, so
+// fewer matched nodes than the floor must be admitted.
+func TestAutoFullDrivesMinNodes_ExpandClusterSkipped(t *testing.T) {
+	withFormClusterMinContainers(t, 5, 5)
+	v := &clusterAutoFullDrivesMinNodes{}
+	ctx := context.Background()
+
+	c := fakeClientWithNodes(t, minNodesFleet(3, 3)...)
+	cluster := minNodesCluster(&weka.WekaClusterTemplate{})
+	cluster.Spec.ExpandEndpoints = []string{"10.0.0.1:14000"}
+	if errs := v.Validate(ctx, c, cluster); len(errs) != 0 {
+		t.Errorf("expected an expand cluster to be admitted below the floor, got %v", errs)
+	}
+}
+
 // TestAutoFullDrivesMinNodes_OtherSizingModesSkipped: with explicit counts or a capacity target the
 // node count is not the container count, and clusterSelectedNodesCount / clusterMinContainers own it.
 func TestAutoFullDrivesMinNodes_OtherSizingModesSkipped(t *testing.T) {

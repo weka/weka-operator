@@ -36,6 +36,10 @@ func (clusterAutoFullDrivesMinNodes) Validate(ctx context.Context, c client.Clie
 	if !cluster.Spec.Dynamic.UsesAutoFullDrives() {
 		return nil
 	}
+	// An expand cluster joins an existing weka cluster and never forms one, so the floor does not apply.
+	if cluster.IsExpand() {
+		return nil
+	}
 
 	legs := []struct {
 		role string
